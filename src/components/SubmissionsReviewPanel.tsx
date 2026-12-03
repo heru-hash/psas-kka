@@ -29,6 +29,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
   const [savingReview, setSavingReview] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [reviewSavedNotice, setReviewSavedNotice] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -62,6 +63,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
     setOverrideScore(String(sub.nilaiAkhir));
     setTeacherNote(sub.catatanGuru || sub.interpretasi.saranPembinaanGuru);
     setReviewSavedNotice(null);
+    setReviewError(null);
   };
 
   const handleSaveReview = async (e: React.FormEvent) => {
@@ -69,6 +71,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
     if (!selected) return;
     setSavingReview(true);
     setReviewSavedNotice(null);
+    setReviewError(null);
     try {
       const numScore = Math.max(0, Math.min(100, Number(overrideScore) || 0));
       const updated: StudentSubmission = {
@@ -82,9 +85,21 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
       setReviewSavedNotice(
         `Nilai akhir (${numScore}) dan catatan untuk ${selected.siswaNama} berhasil disimpan ke Cloud.`
       );
+    } catch (err) {
+      setReviewError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menyimpan penyesuaian nilai. Periksa koneksi Anda lalu coba lagi."
+      );
     } finally {
       setSavingReview(false);
     }
+  };
+
+  const csvCell = (val: unknown): string => {
+    const raw = String(val ?? "");
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
   };
 
   const handleExportCsv = () => {
@@ -104,21 +119,21 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
       "Waktu Kirim",
     ];
     const rows = filtered.map((s) => [
-      `"${s.siswaNama}"`,
-      `"${s.siswaNis}"`,
-      `"${s.siswaKelas}"`,
-      `"${s.judulKasus}"`,
+      csvCell(s.siswaNama),
+      csvCell(s.siswaNis),
+      csvCell(s.siswaKelas),
+      csvCell(s.judulKasus),
       s.komponenNilai[0]?.skorMentah ?? 0,
       s.komponenNilai[1]?.skorMentah ?? 0,
       s.komponenNilai[2]?.skorMentah ?? 0,
       s.komponenNilai[3]?.skorMentah ?? 0,
       s.nilaiOtomatis,
       s.nilaiAkhir,
-      `"${s.interpretasi.level}"`,
-      `"${s.interpretasi.ringkasan.replace(/"/g, "'")}"`,
-      `"${new Date(s.waktuKirim).toLocaleString("id-ID")}"`,
+      csvCell(s.interpretasi.level),
+      csvCell(s.interpretasi.ringkasan),
+      csvCell(new Date(s.waktuKirim).toLocaleString("id-ID")),
     ]);
-    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const csv = "\uFEFF" + [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -548,6 +563,15 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
             {reviewSavedNotice && (
               <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
                 {reviewSavedNotice}
+              </div>
+            )}
+
+            {reviewError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium"
+              >
+                {reviewError}
               </div>
             )}
 

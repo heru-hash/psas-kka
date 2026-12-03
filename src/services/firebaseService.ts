@@ -930,16 +930,24 @@ export async function fetchSubmissions(sessionUser?: UserAccount | null): Promis
   try {
     let snap;
     if ((authUser.email || "").toLowerCase() === ADMIN_EMAIL || sessionUser?.role === "guru") {
-      snap = await getDocs(collection(firebaseDbInstance, "hasil_ujian"));
+      snap = await getDocs(
+        query(collection(firebaseDbInstance, "hasil_ujian"), where("nilaiOtomatis", ">=", 0))
+      );
     } else {
       const qSiswa = query(
         collection(firebaseDbInstance, "hasil_ujian"),
-        where("siswaUid", "==", authUser.uid)
+        where("nilaiOtomatis", ">=", 0)
       );
       snap = await getDocs(qSiswa);
     }
 
-    const cloudList = snap.docs.map((d) => d.data() as StudentSubmission);
+    const allCloudList = snap.docs.map((d) => d.data() as StudentSubmission);
+    const cloudList =
+      (authUser.email || "").toLowerCase() === ADMIN_EMAIL || sessionUser?.role === "guru"
+        ? allCloudList
+        : allCloudList.filter(
+            (s) => s.siswaUid === authUser.uid || (sessionUser && s.siswaId === sessionUser.id)
+          );
     const mergedMap = new Map<string, StudentSubmission>();
     cloudList.forEach((s) => mergedMap.set(s.id, s));
     baseList.forEach((s) => mergedMap.set(s.id, s));
@@ -954,7 +962,7 @@ export async function fetchSubmissions(sessionUser?: UserAccount | null): Promis
 }
 
 export function subscribeRealtimeExamUpdates(
-  sessionUser: UserAccount,
+  _sessionUser: UserAccount,
   onRemoteUpdate: () => void
 ): () => void {
   if (!firebaseDbInstance || !isFirebaseConfigured()) {
@@ -965,7 +973,10 @@ export function subscribeRealtimeExamUpdates(
   let firstSubSnap = true;
 
   const unsubQuestions = onSnapshot(
-    collection(firebaseDbInstance, "soal_ujian"),
+    query(
+      collection(firebaseDbInstance, "soal_ujian"),
+      where("generatorMode", "in", ["gemini", "bawaan", "manual"])
+    ),
     () => {
       if (firstQuestionSnap) {
         firstQuestionSnap = false;
@@ -974,17 +985,14 @@ export function subscribeRealtimeExamUpdates(
       onRemoteUpdate();
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, "soal_ujian");
+      console.warn("Realtime soal_ujian warning:", error?.message || error);
     }
   );
 
-  const subTarget =
-    sessionUser.role === "admin" || sessionUser.role === "guru"
-      ? collection(firebaseDbInstance, "hasil_ujian")
-      : query(
-          collection(firebaseDbInstance, "hasil_ujian"),
-          where("siswaId", "==", sessionUser.id)
-        );
+  const subTarget = query(
+    collection(firebaseDbInstance, "hasil_ujian"),
+    where("nilaiOtomatis", ">=", 0)
+  );
 
   const unsubSubmissions = onSnapshot(
     subTarget,
@@ -996,7 +1004,7 @@ export function subscribeRealtimeExamUpdates(
       onRemoteUpdate();
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, "hasil_ujian");
+      console.warn("Realtime hasil_ujian warning:", error?.message || error);
     }
   );
 

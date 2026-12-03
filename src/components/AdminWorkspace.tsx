@@ -57,6 +57,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [newKelas, setNewKelas] = useState("X APHPi 1");
   const [newNis, setNewNis] = useState("");
   const [userMsg, setUserMsg] = useState<string | null>(null);
+  const [userError, setUserError] = useState<string | null>(null);
+  const [questionError, setQuestionError] = useState<string | null>(null);
   const [userFilter, setUserFilter] = useState<"ALL" | "X APHPi 1" | "X APHPi 2" | "STAFF">("ALL");
   const [userSearch, setUserSearch] = useState("");
   const [editingPwId, setEditingPwId] = useState<string | null>(null);
@@ -80,23 +82,32 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim() || !newEmail.trim()) return;
-    const created: UserAccount = {
-      id: `usr-${Date.now()}`,
-      nama: newName.trim(),
-      email: newEmail.trim().toLowerCase(),
-      password: newPassword || "123",
-      role: newRole,
-      kelas: newRole === "siswa" ? newKelas : undefined,
-      nisNip: newNis.trim() || "-",
-      aktif: true,
-      dibuatPada: new Date().toISOString(),
-    };
-    await onUpsertUser(created);
-    setNewName("");
-    setNewEmail("");
-    setNewNis("");
-    setUserMsg(`Akun "${created.nama}" (${created.role}) berhasil ditambahkan.`);
+    setUserMsg(null);
+    setUserError(null);
+    if (!newName.trim() || !newEmail.trim()) {
+      setUserError("Nama lengkap dan email wajib diisi.");
+      return;
+    }
+    try {
+      const created: UserAccount = {
+        id: `usr-${Date.now()}`,
+        nama: newName.trim(),
+        email: newEmail.trim().toLowerCase(),
+        password: newPassword || "123",
+        role: newRole,
+        kelas: newRole === "siswa" ? newKelas : undefined,
+        nisNip: newNis.trim() || "-",
+        aktif: true,
+        dibuatPada: new Date().toISOString(),
+      };
+      await onUpsertUser(created);
+      setNewName("");
+      setNewEmail("");
+      setNewNis("");
+      setUserMsg(`Akun "${created.nama}" (${created.role}) berhasil ditambahkan.`);
+    } catch (err) {
+      setUserError(err instanceof Error ? err.message : "Gagal menambahkan pengguna baru.");
+    }
   };
 
   const activeQuestion = questions.find((q) => q.aktif) || questions[0];
@@ -239,6 +250,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 {userMsg}
               </div>
             )}
+
+            {userError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs"
+              >
+                {userError}
+              </div>
+            )}
           </div>
 
           <div className="bg-white border border-[#DCE7F0] rounded-2xl p-5 sm:p-6 space-y-4">
@@ -327,10 +347,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={async () => {
-                                if (!pwDraft.trim()) return;
-                                await onUpsertUser({ ...u, password: pwDraft.trim() });
-                                setEditingPwId(null);
-                                setUserMsg(`Kata sandi "${u.nama}" berhasil diperbarui.`);
+                                if (!pwDraft.trim()) {
+                                  setUserError("Kata sandi baru tidak boleh kosong.");
+                                  return;
+                                }
+                                setUserError(null);
+                                try {
+                                  await onUpsertUser({ ...u, password: pwDraft.trim() });
+                                  setEditingPwId(null);
+                                  setUserMsg(`Kata sandi "${u.nama}" berhasil diperbarui.`);
+                                } catch (err) {
+                                  setUserError(
+                                    err instanceof Error ? err.message : "Gagal memperbarui kata sandi."
+                                  );
+                                }
                               }}
                               className="px-2.5 py-1 rounded-lg bg-[#059669] text-white font-semibold"
                             >
@@ -367,9 +397,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       <td className="py-3 px-3">
                         <select
                           value={u.role}
-                          onChange={(e) =>
-                            onUpsertUser({ ...u, role: e.target.value as UserRole })
-                          }
+                          onChange={async (e) => {
+                            setUserError(null);
+                            try {
+                              await onUpsertUser({ ...u, role: e.target.value as UserRole });
+                              setUserMsg(`Peran "${u.nama}" diubah menjadi ${e.target.value}.`);
+                            } catch (err) {
+                              setUserError(
+                                err instanceof Error ? err.message : "Gagal mengubah peran pengguna."
+                              );
+                            }
+                          }}
                           disabled={u.id === user.id}
                           className="min-h-[36px] px-2.5 py-1 bg-[#F8FBFD] border border-[#DCE7F0] rounded-lg text-xs font-semibold"
                         >
@@ -382,7 +420,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <button
                           type="button"
                           disabled={u.id === user.id}
-                          onClick={() => onUpsertUser({ ...u, aktif: !u.aktif })}
+                          onClick={async () => {
+                            setUserError(null);
+                            try {
+                              await onUpsertUser({ ...u, aktif: !u.aktif });
+                            } catch (err) {
+                              setUserError(
+                                err instanceof Error ? err.message : "Gagal mengubah status akun."
+                              );
+                            }
+                          }}
                           className={`text-xs font-semibold ${
                             u.aktif ? "text-emerald-700" : "text-rose-700"
                           }`}
@@ -394,7 +441,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         {u.id !== user.id && (
                           <button
                             type="button"
-                            onClick={() => onDeleteUser(u.id)}
+                            onClick={async () => {
+                              setUserError(null);
+                              try {
+                                await onDeleteUser(u.id);
+                                setUserMsg(`Akun "${u.nama}" telah dihapus.`);
+                              } catch (err) {
+                                setUserError(
+                                  err instanceof Error ? err.message : "Gagal menghapus akun."
+                                );
+                              }
+                            }}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700"
                             title="Hapus akun"
                           >
@@ -426,6 +483,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             <h3 className="text-base font-bold text-[#0F2337]">
               Kelola Bank Soal ({questions.length})
             </h3>
+            {questionError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs"
+              >
+                {questionError}
+              </div>
+            )}
             <div className="divide-y divide-slate-100">
               {questions.map((q) => (
                 <div key={q.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
@@ -439,7 +504,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     {!q.aktif ? (
                       <button
                         type="button"
-                        onClick={() => onActivateQuestion(q.id)}
+                        onClick={async () => {
+                          setQuestionError(null);
+                          try {
+                            await onActivateQuestion(q.id);
+                          } catch (err) {
+                            setQuestionError(
+                              err instanceof Error ? err.message : "Gagal mengaktifkan soal."
+                            );
+                          }
+                        }}
                         className="min-h-[38px] px-3 py-1.5 bg-[#0369A1] text-white text-xs font-semibold rounded-xl"
                       >
                         Aktifkan
@@ -452,7 +526,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     {questions.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => onDeleteQuestion(q.id)}
+                        onClick={async () => {
+                          setQuestionError(null);
+                          try {
+                            await onDeleteQuestion(q.id);
+                          } catch (err) {
+                            setQuestionError(
+                              err instanceof Error ? err.message : "Gagal menghapus soal."
+                            );
+                          }
+                        }}
                         className="min-h-[38px] px-2.5 py-1.5 bg-rose-50 text-rose-700 rounded-xl"
                       >
                         <Trash2 className="w-4 h-4" />

@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { getApps, initializeApp } from "firebase/app";
@@ -11,8 +12,10 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  query,
   setDoc,
   updateDoc,
+  where,
 } from "firebase/firestore/lite";
 import type { Firestore } from "firebase/firestore/lite";
 import { DEFAULT_QUESTIONS, DEFAULT_USERS } from "./src/data/defaultData.ts";
@@ -21,10 +24,23 @@ import type { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./s
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, ".data");
+function resolveDataDir(): string {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.resolve(os.tmpdir(), "kka-aphpi-data");
+  }
+  const localDir = path.resolve(__dirname, ".data");
+  try {
+    fs.mkdirSync(localDir, { recursive: true });
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return path.resolve(os.tmpdir(), "kka-aphpi-data");
+  }
+}
+
+const DATA_DIR = resolveDataDir();
 const STORE_FILE = path.resolve(DATA_DIR, "kka-store.json");
 const TMP_STORE_FILE = path.resolve(DATA_DIR, "kka-store.tmp.json");
-
 const SESSION_KEY_FILE = path.resolve(DATA_DIR, "session.key");
 
 if (
@@ -69,13 +85,22 @@ interface AppletFirebaseConfig {
 }
 
 function readAppletFirebaseConfig(): AppletFirebaseConfig {
-  try {
-    const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    return JSON.parse(raw) as AppletFirebaseConfig;
-  } catch {
-    return {};
+  const candidates = [
+    path.resolve(__dirname, "firebase-applet-config.json"),
+    path.resolve(__dirname, "..", "firebase-applet-config.json"),
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = fs.readFileSync(cfgPath, "utf8");
+        return JSON.parse(raw) as AppletFirebaseConfig;
+      }
+    } catch {
+      // try next candidate
+    }
   }
+  return {};
 }
 
 function getFirebaseProjectId(): string {
@@ -294,7 +319,9 @@ async function syncRosterFromCloud(store: StoreData): Promise<void> {
   const db = getServerFirestore();
   if (!db) return;
   try {
-    const snap = await getDocs(collection(db, "school_roster"));
+    const snap = await getDocs(
+      query(collection(db, "school_roster"), where("role", "in", ["siswa", "guru", "admin"]))
+    );
     if (snap.empty) return;
     const defaultPw = DEFAULT_USERS[0]?.password || "123";
     let changed = false;
@@ -322,6 +349,7 @@ async function syncRosterFromCloud(store: StoreData): Promise<void> {
           changed = true;
         }
       } else {
+        if (!r.aktif) continue;
         const slug = r.nama.toLowerCase().replace(/[^a-z0-9]+/g, ".").slice(0, 24) || r.id;
         store.users.unshift({
           id: r.id,
@@ -360,6 +388,15 @@ export function signSessionToken(user: StoredUser): string {
 }
 
 export function verifySessionToken(token: string): StoredUser | null {
+  const decoded = decodeVerifiedSessionPayload(token);
+  if (!decoded) return null;
+  const store = ensureStoreLoaded();
+  const user = store.users.find((u) => u.id === decoded.sub);
+  if (!user || !user.aktif) return null;
+  return user;
+}
+
+function decodeVerifiedSessionPayload(token: string): SessionTokenPayload | null {
   if (!token || !token.includes(".")) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
@@ -380,13 +417,40 @@ export function verifySessionToken(token: string): StoredUser | null {
     if (!decoded.sub || typeof decoded.exp !== "number" || decoded.exp < Date.now()) {
       return null;
     }
-    const store = ensureStoreLoaded();
-    const user = store.users.find((u) => u.id === decoded.sub);
-    if (!user || !user.aktif) return null;
-    return user;
+    return decoded;
   } catch {
     return null;
   }
+}
+
+export async function verifySessionTokenAsync(token: string): Promise<StoredUser | null> {
+  const decoded = decodeVerifiedSessionPayload(token);
+  if (!decoded) return null;
+  const store = ensureStoreLoaded();
+  let user = store.users.find((u) => u.id === decoded.sub);
+  if (!user) {
+    await syncRosterFromCloud(store);
+    user = store.users.find((u) => u.id === decoded.sub);
+  }
+  if (!user) {
+    if (decoded.role === "siswa" && decoded.email) {
+      return {
+        id: decoded.sub,
+        uid: decoded.sub,
+        nama: decoded.email.split("@")[0] || "Siswa",
+        email: decoded.email,
+        role: "siswa",
+        kelas: "X APHPi 1",
+        nisNip: "-",
+        aktif: true,
+        dibuatPada: new Date().toISOString(),
+        passwordHash: "",
+      };
+    }
+    return null;
+  }
+  if (!user.aktif) return null;
+  return user;
 }
 
 export async function authenticateCredentials(
@@ -695,10 +759,26 @@ export async function upsertUserByAdmin(input: UserAccount): Promise<UserAccount
   return store.users.map(sanitizeUser);
 }
 
-export function deleteUserByAdmin(userId: string): UserAccount[] {
+export async function deleteUserByAdmin(userId: string): Promise<UserAccount[]> {
   const store = ensureStoreLoaded();
+  const target = store.users.find((u) => u.id === userId);
   store.users = store.users.filter((u) => u.id !== userId);
   persistStore(store);
+
+  if (target) {
+    const db = getServerFirestore();
+    if (db) {
+      try {
+        await setDoc(
+          doc(db, "school_roster", target.id),
+          toFirestoreRosterPayload({ ...target, aktif: false })
+        );
+      } catch (err) {
+        console.error("Failed to sync deleted user status to Firestore:", err);
+      }
+    }
+  }
+
   return store.users.map(sanitizeUser);
 }
 
@@ -707,7 +787,12 @@ export async function listQuestionsForCaller(caller: StoredUser): Promise<ExamQu
   const db = getServerFirestore();
   if (db) {
     try {
-      const snap = await getDocs(collection(db, "soal_ujian"));
+      const snap = await getDocs(
+        query(
+          collection(db, "soal_ujian"),
+          where("generatorMode", "in", ["gemini", "bawaan", "manual"])
+        )
+      );
       if (snap.empty) {
         for (const q of store.questions) {
           await setDoc(doc(db, "soal_ujian", q.id), toFirestoreQuestionPayload(q));
@@ -808,7 +893,9 @@ export async function listSubmissionsForCaller(caller: StoredUser): Promise<Stud
 
   if (db) {
     try {
-      const snap = await getDocs(collection(db, "hasil_ujian"));
+      const snap = await getDocs(
+        query(collection(db, "hasil_ujian"), where("nilaiOtomatis", ">=", 0))
+      );
       const cloudMap = new Map<string, StudentSubmission>();
       store.submissions.forEach((s) => cloudMap.set(s.id, s));
       snap.docs.forEach((d) => {

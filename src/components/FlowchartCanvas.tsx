@@ -710,15 +710,15 @@ export const FlowchartCanvas: React.FC<FlowchartCanvasProps> = ({
 
       {/* Main SVG Flowchart Stage */}
       <div
-        className={`border border-[#DCE7F0] rounded-2xl overflow-x-auto ${
+        className={`border border-[#DCE7F0] rounded-2xl overflow-x-auto print:overflow-visible ${
           showGrid ? "flowchart-grid" : "bg-white"
         }`}
       >
-        <div className="min-w-[680px]">
+        <div className="min-w-[680px] print:min-w-0">
           <svg
             ref={svgRef}
             viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-            className={`w-full ${compactHeight ? "h-[380px]" : "h-[520px] sm:h-[580px]"} select-none touch-none`}
+            className={`w-full ${compactHeight ? "h-[380px] print:h-auto" : "h-[520px] sm:h-[580px] print:h-auto"} select-none touch-none`}
             onPointerMove={handleSvgPointerMove}
             onPointerUp={handleSvgPointerUp}
             onPointerCancel={handleSvgPointerUp}
@@ -918,7 +918,7 @@ export const FlowchartCanvas: React.FC<FlowchartCanvasProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
           <span>
             Petunjuk: Geser simbol dengan drag-and-drop. Klik simbol untuk mengubah teks/warna. Klik{" "}
-            <strong className="text-[#0F2337]">Hubungkan Panah</strong> lalu klik simbol asal <ArrowRight className="w-3 h-3 inline" /> simbol tujuan.
+            <strong className="text-[#0F2337]">Tambah Panah</strong> lalu klik simbol asal <ArrowRight className="w-3 h-3 inline" /> simbol tujuan.
           </span>
           <span className="font-mono-num">
             {nodes.length} simbol · {edges.length} panah

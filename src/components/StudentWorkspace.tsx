@@ -69,6 +69,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
   const [edges, setEdges] = useState<FlowEdge[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
 
   // Load saved draft or start completely empty when question changes
@@ -99,11 +100,32 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
 
   const latestSubmission =
     mySubmissions.find((s) => s.questionId === activeQuestion?.id) || mySubmissions[0] || null;
+  const isLockedByReview = Boolean(
+    latestSubmission &&
+      activeQuestion &&
+      latestSubmission.questionId === activeQuestion.id &&
+      latestSubmission.ditinjauOleh
+  );
 
   const handleSubmitAll = async () => {
     if (!activeQuestion) return;
+    if (isLockedByReview) {
+      setSubmitError(
+        `Hasil ujian ini sudah ditinjau oleh ${latestSubmission?.ditinjauOleh}. Silakan lihat detail nilai pada tab Nilai & Hasil.`
+      );
+      return;
+    }
+    const hasAttempt =
+      Object.values(answers).some((v) => v.trim().length > 0) || nodes.length > 0;
+    if (!hasAttempt) {
+      setSubmitError(
+        "Isi minimal sebagian lembar kerja atau susun simbol flowchart sebelum mengirim ujian."
+      );
+      return;
+    }
     setSubmitting(true);
     setSubmitNotice(null);
+    setSubmitError(null);
     try {
       const evaluated = evaluateSubmission(activeQuestion, answers, nodes, edges);
       const submission: StudentSubmission = {
@@ -113,7 +135,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
         siswaId: user.id,
         siswaNama: user.nama,
         siswaEmail: user.email,
-        siswaKelas: user.kelas || "XI APHPI",
+        siswaKelas: user.kelas || "X APHPi 1",
         siswaNis: user.nisNip || "-",
         jawaban: answers,
         flowchart: { nodes, edges },
@@ -126,6 +148,12 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
       await onSubmitExam(submission);
       setSubmitNotice("Jawaban dan flowchart berhasil dinilai otomatis dan disimpan.");
       onChangeTab("nilai");
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengirim hasil ujian ke server. Periksa koneksi Anda lalu coba lagi."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -373,14 +401,44 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
             </div>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || isLockedByReview}
               onClick={handleSubmitAll}
               className="min-h-[46px] px-5 py-2.5 bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white font-semibold text-sm rounded-xl inline-flex items-center gap-2 transition-colors"
             >
               <Send className="w-4 h-4" />
-              {submitting ? "Menilai..." : "Selesai & Kirim Ujian"}
+              {isLockedByReview
+                ? "Sudah Dinilai Guru"
+                : submitting
+                  ? "Menilai..."
+                  : "Selesai & Kirim Ujian"}
             </button>
           </div>
+
+          {isLockedByReview && (
+            <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Ujian untuk soal ini sudah ditinjau oleh{" "}
+                <strong>{latestSubmission?.ditinjauOleh}</strong> (Nilai Akhir:{" "}
+                <strong className="font-mono-num">{latestSubmission?.nilaiAkhir}</strong>). Pengiriman ulang dikunci.
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeTab("nilai")}
+                className="px-3 py-1.5 rounded-lg bg-[#0369A1] text-white font-semibold"
+              >
+                Lihat Nilai &amp; PDF
+              </button>
+            </div>
+          )}
+
+          {submitError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium"
+            >
+              {submitError}
+            </div>
+          )}
 
           <FlowchartAnswerGuide
             answers={answers}
@@ -728,7 +786,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
               <div>
                 <h2 className="text-lg font-bold text-[#0F2337]">{user.nama}</h2>
                 <p className="text-xs text-slate-500">
-                  Siswa APHPI · {user.kelas || "XI APHPI"} · {user.nisNip || "-"}
+                  Siswa APHPI · {user.kelas || "X APHPi 1"} · {user.nisNip || "-"}
                 </p>
               </div>
             </div>

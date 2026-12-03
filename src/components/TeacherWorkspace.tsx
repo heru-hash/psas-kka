@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { CheckCircle2, Download, Trash2, User as UserIcon } from "lucide-react";
 import { ExamQuestion, StudentSubmission, UserAccount } from "../types";
 import { FirebaseConfigPanel } from "./FirebaseConfigPanel";
@@ -44,6 +44,9 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   onFirebaseChanged,
   onDownloadSingleFile,
 }) => {
+  const [bankError, setBankError] = useState<string | null>(null);
+  const [bankNotice, setBankNotice] = useState<string | null>(null);
+
   return (
     <div className="space-y-6">
       {activeTab === "ai_soal" && (
@@ -63,6 +66,21 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
               Total {questions.length} paket soal
             </span>
           </div>
+
+          {bankNotice && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+              {bankNotice}
+            </div>
+          )}
+
+          {bankError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium"
+            >
+              {bankError}
+            </div>
+          )}
 
           <div className="divide-y divide-slate-100">
             {questions.map((q) => (
@@ -85,7 +103,18 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   {!q.aktif ? (
                     <button
                       type="button"
-                      onClick={() => onActivateQuestion(q.id)}
+                      onClick={async () => {
+                        setBankError(null);
+                        setBankNotice(null);
+                        try {
+                          await onActivateQuestion(q.id);
+                          setBankNotice(`Soal "${q.judulKasus}" kini aktif untuk ujian siswa.`);
+                        } catch (err) {
+                          setBankError(
+                            err instanceof Error ? err.message : "Gagal mengaktifkan soal."
+                          );
+                        }
+                      }}
                       className="min-h-[40px] px-3.5 py-2 bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-semibold rounded-xl whitespace-nowrap"
                     >
                       Aktifkan Soal
@@ -99,7 +128,18 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   {questions.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => onDeleteQuestion(q.id)}
+                      onClick={async () => {
+                        setBankError(null);
+                        setBankNotice(null);
+                        try {
+                          await onDeleteQuestion(q.id);
+                          setBankNotice(`Soal "${q.judulKasus}" dihapus dari Bank Soal.`);
+                        } catch (err) {
+                          setBankError(
+                            err instanceof Error ? err.message : "Gagal menghapus soal."
+                          );
+                        }
+                      }}
                       className="min-h-[40px] px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl"
                       title="Hapus soal"
                     >

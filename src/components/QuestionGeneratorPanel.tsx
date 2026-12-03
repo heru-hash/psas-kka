@@ -36,6 +36,7 @@ export const QuestionGeneratorPanel: React.FC<QuestionGeneratorPanelProps> = ({
   const [difficulty, setDifficulty] = useState("Dasar");
   const [fileName, setFileName] = useState<string | null>(null);
   const [loadingAi, setLoadingAi] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [draft, setDraft] = useState<ExamQuestion | null>(null);
@@ -72,7 +73,7 @@ export const QuestionGeneratorPanel: React.FC<QuestionGeneratorPanelProps> = ({
         },
         body: JSON.stringify({ topicText, focusCategory, difficulty }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.message || "Gagal menghasilkan soal melalui Gemini AI.");
       }
@@ -129,12 +130,25 @@ export const QuestionGeneratorPanel: React.FC<QuestionGeneratorPanelProps> = ({
 
   const handleSave = async (activateNow: boolean) => {
     if (!draft) return;
-    await onSaveQuestion({ ...draft, aktif: activateNow });
-    setSaveSuccess(
-      activateNow
-        ? `Soal "${draft.judulKasus}" disimpan ke Bank Soal dan langsung diaktifkan untuk ujian siswa.`
-        : `Soal "${draft.judulKasus}" berhasil disimpan ke Bank Soal.`
-    );
+    setSaving(true);
+    setErrorMsg(null);
+    setSaveSuccess(null);
+    try {
+      await onSaveQuestion({ ...draft, aktif: activateNow });
+      setSaveSuccess(
+        activateNow
+          ? `Soal "${draft.judulKasus}" disimpan ke Bank Soal dan langsung diaktifkan untuk ujian siswa.`
+          : `Soal "${draft.judulKasus}" berhasil disimpan ke Bank Soal.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Gagal menyimpan soal ke server. Silakan coba lagi."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -271,19 +285,21 @@ export const QuestionGeneratorPanel: React.FC<QuestionGeneratorPanelProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => handleSave(false)}
-                className="min-h-[42px] px-4 py-2 bg-[#F4F8FB] hover:bg-sky-50 text-[#0F2337] border border-[#DCE7F0] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                className="min-h-[42px] px-4 py-2 bg-[#F4F8FB] hover:bg-sky-50 disabled:opacity-60 text-[#0F2337] border border-[#DCE7F0] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
               >
                 <FileUp className="w-4 h-4" />
-                Simpan ke Bank Soal
+                {saving ? "Menyimpan..." : "Simpan ke Bank Soal"}
               </button>
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => handleSave(true)}
-                className="min-h-[42px] px-4 py-2 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                className="min-h-[42px] px-4 py-2 bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Aktifkan sebagai Soal Ujian Siswa
+                {saving ? "Mengaktifkan..." : "Aktifkan sebagai Soal Ujian Siswa"}
               </button>
             </div>
           </div>

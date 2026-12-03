@@ -96,11 +96,22 @@ export function buildStandaloneSingleFileHtml(
   if (!localStorage.getItem(K_QS)) save(K_QS, SEED.questions);
   if (!localStorage.getItem(K_SUBS)) save(K_SUBS, SEED.submissions);
 
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   let state = {
     user: null,
     loginRole: 'siswa',
     loginClass: 'X APHPi 1',
     loginSearch: '',
+    loginErr: '',
+    notice: '',
     tab: 'soal',
     selectedNodeId: null,
     connectMode: false,
@@ -171,8 +182,8 @@ export function buildStandaloneSingleFileHtml(
     };
   }
 
-  window.setLoginRole = function(r) { state.loginRole = r; render(); };
-  window.setLoginClass = function(c) { state.loginClass = c; state.loginSearch = ''; render(); };
+  window.setLoginRole = function(r) { state.loginRole = r; state.loginErr = ''; render(); };
+  window.setLoginClass = function(c) { state.loginClass = c; state.loginSearch = ''; state.loginErr = ''; render(); };
   window.setLoginSearch = function(v) { state.loginSearch = v; render(); };
   window.pickStudentUser = function(id) {
     const users = load(K_USERS, []);
@@ -186,7 +197,11 @@ export function buildStandaloneSingleFileHtml(
     ev.preventDefault();
     const idn = document.getElementById('sf-user').value.trim().toLowerCase();
     const pass = document.getElementById('sf-pass').value;
-    if (!idn || !pass) { alert('Masukkan User dan Kata Sandi.'); return; }
+    if (!idn || !pass) {
+      state.loginErr = 'Masukkan User dan Kata Sandi terlebih dahulu.';
+      render();
+      return;
+    }
     const users = load(K_USERS, []);
     const u = users.find(x => {
       const em = x.email.toLowerCase();
@@ -195,14 +210,20 @@ export function buildStandaloneSingleFileHtml(
       const nm = x.nama.trim().toLowerCase();
       return x.aktif && (em === idn || un === idn || (nis && nis !== '-' && nis === idn) || nm === idn);
     });
-    if (!u || (u.password || '123') !== pass) { alert('User atau kata sandi tidak sesuai.'); return; }
+    if (!u || (u.password || '123') !== pass) {
+      state.loginErr = 'User atau kata sandi tidak sesuai.';
+      render();
+      return;
+    }
+    state.loginErr = '';
+    state.notice = '';
     state.user = u;
     state.tab = u.role === 'siswa' ? 'soal' : u.role === 'guru' ? 'ai_soal' : 'dashboard';
     render();
   };
 
-  window.logout = function() { state.user = null; render(); };
-  window.setTab = function(t) { state.tab = t; render(); };
+  window.logout = function() { state.user = null; state.loginErr = ''; state.notice = ''; render(); };
+  window.setTab = function(t) { state.tab = t; state.notice = ''; render(); };
   window.toggleGuide = function() { state.showGuide = !state.showGuide; render(); };
 
   window.addFlowNode = function(type) {
@@ -272,7 +293,11 @@ export function buildStandaloneSingleFileHtml(
 
   window.generateOfflineQ = function() {
     const txt = document.getElementById('sf-topic').value.trim();
-    if (txt.length < 10) return;
+    if (txt.length < 10) {
+      state.notice = 'Masukkan teks tema/SOP minimal 10 karakter terlebih dahulu.';
+      render();
+      return;
+    }
     const qs = load(K_QS, []);
     qs.forEach(q => q.aktif = false);
     qs.unshift({
@@ -290,12 +315,12 @@ export function buildStandaloneSingleFileHtml(
       generatorMode: 'bawaan'
     });
     save(K_QS, qs);
-    alert('Soal baru dibuat dan diaktifkan!');
+    state.notice = 'Soal baru berhasil dibuat dan diaktifkan untuk siswa!';
     render();
   };
 
   function letterheadHtml(subTitle) {
-    return '<div class="letterhead"><div class="row"><img src="' + SEED.school.logoUrl + '" alt="Logo" onerror="this.style.display=\\'none\\'" /><div><div style="font-size:11px;font-weight:700;color:var(--primary)">PEMERINTAH PROVINSI JAWA TIMUR · DINAS PENDIDIKAN</div><div style="font-size:17px;font-weight:800">' + SEED.school.nama + '</div><div style="font-size:11px;color:var(--muted)">' + SEED.school.program + ' · ' + SEED.school.alamat + '</div></div></div><div style="text-align:right"><div style="font-size:12px;font-weight:700">' + subTitle + '</div><div style="font-size:11px;color:var(--muted)">TA ' + SEED.school.tahunAjaran + '</div></div></div>';
+    return '<div class="letterhead"><div class="row"><img src="' + esc(SEED.school.logoUrl) + '" alt="Logo" onerror="this.style.display=\\'none\\'" /><div><div style="font-size:11px;font-weight:700;color:var(--primary)">PEMERINTAH PROVINSI JAWA TIMUR · DINAS PENDIDIKAN</div><div style="font-size:17px;font-weight:800">' + esc(SEED.school.nama) + '</div><div style="font-size:11px;color:var(--muted)">' + esc(SEED.school.program) + ' · ' + esc(SEED.school.alamat) + '</div></div></div><div style="text-align:right"><div style="font-size:12px;font-weight:700">' + esc(subTitle) + '</div><div style="font-size:11px;color:var(--muted)">TA ' + esc(SEED.school.tahunAjaran) + '</div></div></div>';
   }
 
   function renderNav() {
@@ -322,12 +347,13 @@ export function buildStandaloneSingleFileHtml(
       let finderHtml = '';
       if (state.loginRole === 'siswa') {
         const clsBtns = ['X APHPi 1','X APHPi 2'].map(c => '<button type="button" class="btn '+(state.loginClass===c?'btn-primary':'')+'" style="flex:1;justify-content:center" onclick="setLoginClass(\\''+c+'\\')">'+c+'</button>').join('');
-        const opts = '<option value="">-- Pilih nama untuk isi kolom User --</option>' + filteredStudents.map(s => '<option value="'+s.id+'">'+s.nisNip+' — '+s.nama+'</option>').join('');
+        const opts = '<option value="">-- Pilih nama untuk isi kolom User --</option>' + filteredStudents.map(s => '<option value="'+esc(s.id)+'">'+esc(s.nisNip)+' — '+esc(s.nama)+'</option>').join('');
         finderHtml = '<div style="background:#F8FBFD;border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:12px"><div class="row" style="margin-bottom:8px">'+clsBtns+'</div><select onchange="pickStudentUser(this.value)">'+opts+'</select></div>';
       }
       const defPlaceholder = state.loginRole === 'siswa' ? 'Contoh: X1-01 atau nama lengkap' : state.loginRole === 'guru' ? 'guru atau guru@aphpi.sch.id' : 'admin atau admin@aphpi.sch.id';
-      const formHtml = finderHtml + '<form onsubmit="doLogin(event)"><label>User (NIS / Username / Nama / Email)</label><input id="sf-user" type="text" placeholder="'+defPlaceholder+'" required style="margin-bottom:10px" /><label>Kata Sandi (default: 123)</label><input id="sf-pass" type="password" placeholder="Masukkan kata sandi" required style="margin-bottom:14px" /><button class="btn btn-primary" style="width:100%;justify-content:center">Masuk Ruang Ujian</button></form>';
-      app.innerHTML = '<div class="card" style="max-width:480px;margin:32px auto"><div class="row" style="margin-bottom:14px"><img src="'+SEED.school.logoUrl+'" alt="Logo" style="width:52px;height:52px;object-fit:contain" onerror="this.style.display=\\'none\\'" /><div><div class="muted" style="font-weight:700">'+SEED.school.nama+'</div><h2 style="margin:0">Ujian Praktik KKA APHPI</h2></div></div><div class="row" style="margin-bottom:14px">'+roleBtns+'</div>'+formHtml+'</div>';
+      const errBanner = state.loginErr ? '<div style="background:#FFF1F2;border:1px solid #FECDD3;color:#9F1239;border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:12px">'+esc(state.loginErr)+'</div>' : '';
+      const formHtml = finderHtml + '<form onsubmit="doLogin(event)" novalidate><label>User (NIS / Username / Nama / Email)</label><input id="sf-user" type="text" placeholder="'+defPlaceholder+'" required style="margin-bottom:10px" /><label>Kata Sandi (default: 123)</label><input id="sf-pass" type="password" placeholder="Masukkan kata sandi" required style="margin-bottom:14px" />'+errBanner+'<button class="btn btn-primary" style="width:100%;justify-content:center">Masuk Ruang Ujian</button></form>';
+      app.innerHTML = '<div class="card" style="max-width:480px;margin:32px auto"><div class="row" style="margin-bottom:14px"><img src="'+esc(SEED.school.logoUrl)+'" alt="Logo" style="width:52px;height:52px;object-fit:contain" onerror="this.style.display=\\'none\\'" /><div><div class="muted" style="font-weight:700">'+esc(SEED.school.nama)+'</div><h2 style="margin:0">Ujian Praktik KKA APHPI</h2></div></div><div class="row" style="margin-bottom:14px">'+roleBtns+'</div>'+formHtml+'</div>';
       return;
     }
     hdr.style.display = 'flex';
@@ -338,7 +364,7 @@ export function buildStandaloneSingleFileHtml(
     if (state.user.role === 'siswa') {
       if (state.tab === 'soal') {
         const guideHtml = state.showGuide ? '<div style="background:#F4F8FB;border:1px solid var(--border);border-radius:12px;padding:12px;margin:10px 0;font-size:12px;line-height:1.6"><strong>Petunjuk Langkah Pengerjaan (Bacaan Saja — Tulis Mandiri):</strong><ol style="margin:6px 0 0;padding-left:18px"><li><b>Urutan Langkah:</b> Tulis langkah kerja singkat dari awal sampai selesai.</li><li><b>Angka & Ciri Penting:</b> Sebutkan suhu (°C), waktu, atau ciri kesegaran dari soal.</li><li><b>Aturan Ya / Tidak:</b> Tulis tindakan JIKA memenuhi (Ya) dan JIKA tidak (Tidak).</li><li><b>Literasi Digital:</b> Sebutkan standar resmi (SNI/KKP/BPOM), cara cek situs resmi .go.id, serta kejujuran mencatat data dan menulis sumber.</li></ol></div>' : '';
-        app.innerHTML = '<div class="grid-2"><div class="card"><p class="muted">'+q.kategori+'</p><h2>'+q.judulKasus+'</h2><p style="font-size:13px;line-height:1.6">'+q.deskripsiMasalah+'</p><h4>Data & Kondisi Awal:</h4><ul style="font-size:13px">' + q.kondisiAwal.map(k=>'<li>'+k+'</li>').join('') + '</ul></div><div class="card"><div class="between"><h3 style="margin:0">Lembar Kerja BK & Literasi Digital</h3><button class="btn" onclick="toggleGuide()">'+(state.showGuide?'Tutup Panduan':'Panduan Langkah')+'</button></div>'+guideHtml+'<label style="margin-top:10px">1. Urutan Langkah Kerja (Dekomposisi)</label><textarea rows="3" oninput="window._ans(\\'dekomposisi\\', this.value)">'+state.answers.dekomposisi+'</textarea><label style="margin-top:8px">2. Angka & Ciri Penting yang Dicek (Abstraksi)</label><textarea rows="2" oninput="window._ans(\\'abstraksiParameter\\', this.value)">'+state.answers.abstraksiParameter+'</textarea><label style="margin-top:8px">3. Aturan Keputusan Ya / Tidak (Percabangan)</label><textarea rows="2" oninput="window._ans(\\'logikaPercabangan\\', this.value)">'+state.answers.logikaPercabangan+'</textarea><label style="margin-top:8px">4. Nama Standar / Sumber Resmi (SNI/KKP/BPOM)</label><input oninput="window._ans(\\'sumberRujukan\\', this.value)" value="'+state.answers.sumberRujukan+'" /><label style="margin-top:8px">5. Cara Memastikan Sumber Asli & Benar</label><textarea rows="2" oninput="window._ans(\\'verifikasiKredibilitas\\', this.value)">'+state.answers.verifikasiKredibilitas+'</textarea><label style="margin-top:8px">6. Menjaga Kejujuran Data & Menulis Sumber</label><textarea rows="2" oninput="window._ans(\\'keamananEtikaData\\', this.value)">'+state.answers.keamananEtikaData+'</textarea><div style="margin-top:12px"><button class="btn btn-primary" onclick="setTab(\\'flowchart\\')">Lanjut ke Flowchart</button></div></div></div>';
+        app.innerHTML = '<div class="grid-2"><div class="card"><p class="muted">'+esc(q.kategori)+'</p><h2>'+esc(q.judulKasus)+'</h2><p style="font-size:13px;line-height:1.6">'+esc(q.deskripsiMasalah)+'</p><h4>Data & Kondisi Awal:</h4><ul style="font-size:13px">' + q.kondisiAwal.map(k=>'<li>'+esc(k)+'</li>').join('') + '</ul></div><div class="card"><div class="between"><h3 style="margin:0">Lembar Kerja BK & Literasi Digital</h3><button class="btn" onclick="toggleGuide()">'+(state.showGuide?'Tutup Panduan':'Panduan Langkah')+'</button></div>'+guideHtml+'<label style="margin-top:10px">1. Urutan Langkah Kerja (Dekomposisi)</label><textarea rows="3" oninput="window._ans(\\'dekomposisi\\', this.value)">'+esc(state.answers.dekomposisi)+'</textarea><label style="margin-top:8px">2. Angka & Ciri Penting yang Dicek (Abstraksi)</label><textarea rows="2" oninput="window._ans(\\'abstraksiParameter\\', this.value)">'+esc(state.answers.abstraksiParameter)+'</textarea><label style="margin-top:8px">3. Aturan Keputusan Ya / Tidak (Percabangan)</label><textarea rows="2" oninput="window._ans(\\'logikaPercabangan\\', this.value)">'+esc(state.answers.logikaPercabangan)+'</textarea><label style="margin-top:8px">4. Nama Standar / Sumber Resmi (SNI/KKP/BPOM)</label><input oninput="window._ans(\\'sumberRujukan\\', this.value)" value="'+esc(state.answers.sumberRujukan)+'" /><label style="margin-top:8px">5. Cara Memastikan Sumber Asli & Benar</label><textarea rows="2" oninput="window._ans(\\'verifikasiKredibilitas\\', this.value)">'+esc(state.answers.verifikasiKredibilitas)+'</textarea><label style="margin-top:8px">6. Menjaga Kejujuran Data & Menulis Sumber</label><textarea rows="2" oninput="window._ans(\\'keamananEtikaData\\', this.value)">'+esc(state.answers.keamananEtikaData)+'</textarea><div style="margin-top:12px"><button class="btn btn-primary" onclick="setTab(\\'flowchart\\')">Lanjut ke Flowchart</button></div></div></div>';
       } else if (state.tab === 'flowchart') {
         const colMap = { sky: ['#E0F2FE','#0284C7'], emerald: ['#D1FAE5','#059669'], amber: ['#FEF3C7','#D97706'], rose: ['#FFE4E6','#E11D48'], slate: ['#F1F5F9','#475569'] };
         const edgesSvg = state.edges.map(e => {
@@ -351,32 +377,33 @@ export function buildStandaloneSingleFileHtml(
           } else {
             if (dx >= 0) { sx = a.x+180; ex = b.x-3; } else { sx = a.x; ex = b.x+183; }
           }
-          return '<line x1="'+sx+'" y1="'+sy+'" x2="'+ex+'" y2="'+ey+'" stroke="#1E293B" stroke-width="2.2" marker-end="url(#arr)" />' + (e.label ? '<text x="'+((sx+ex)/2)+'" y="'+((sy+ey)/2-4)+'" text-anchor="middle" font-size="11" font-weight="bold" fill="#0F2337">'+e.label+'</text>' : '');
+          return '<line x1="'+sx+'" y1="'+sy+'" x2="'+ex+'" y2="'+ey+'" stroke="#1E293B" stroke-width="2.2" marker-end="url(#arr)" />' + (e.label ? '<text x="'+((sx+ex)/2)+'" y="'+((sy+ey)/2-4)+'" text-anchor="middle" font-size="11" font-weight="bold" fill="#0F2337">'+esc(e.label)+'</text>' : '');
         }).join('');
         const nodesSvg = state.nodes.map(n => {
           const [fill, stroke] = colMap[n.color] || colMap.sky;
-          return '<g transform="translate('+n.x+','+n.y+')" onclick="window._clickNode(\\''+n.id+'\\')" style="cursor:pointer"><rect width="180" height="58" rx="'+(n.type==='start'||n.type==='end'?29:8)+'" fill="'+fill+'" stroke="'+(state.selectedNodeId===n.id?'#0F2337':stroke)+'" stroke-width="2" /><text x="90" y="33" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F2337">'+n.label.slice(0,26)+'</text></g>';
+          return '<g transform="translate('+n.x+','+n.y+')" onclick="window._clickNode(\\''+esc(n.id)+'\\')" style="cursor:pointer"><rect width="180" height="58" rx="'+(n.type==='start'||n.type==='end'?29:8)+'" fill="'+fill+'" stroke="'+(state.selectedNodeId===n.id?'#0F2337':stroke)+'" stroke-width="2" /><text x="90" y="33" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F2337">'+esc(n.label.slice(0,26))+'</text></g>';
         }).join('');
-        const ansGuide = '<div class="card" style="background:#F4F8FB"><div class="between"><div><h4 style="margin:0 0 4px">Pemandu Flowchart dari Jawaban Anda</h4><p class="muted" style="margin:0">Langkah Anda: <b>' + (state.answers.dekomposisi ? state.answers.dekomposisi.slice(0,90) : 'Belum diisi di Tab 1') + '</b> · Aturan: <b>' + (state.answers.logikaPercabangan ? state.answers.logikaPercabangan.slice(0,70) : 'Belum diisi') + '</b></p></div><button class="btn btn-primary" onclick="buildFromAnswers()">Susun Flowchart dari Jawaban Saya</button></div></div>';
+        const ansGuide = '<div class="card" style="background:#F4F8FB"><div class="between"><div><h4 style="margin:0 0 4px">Pemandu Flowchart dari Jawaban Anda</h4><p class="muted" style="margin:0">Langkah Anda: <b>' + esc(state.answers.dekomposisi ? state.answers.dekomposisi.slice(0,90) : 'Belum diisi di Tab 1') + '</b> · Aturan: <b>' + esc(state.answers.logikaPercabangan ? state.answers.logikaPercabangan.slice(0,70) : 'Belum diisi') + '</b></p></div><button class="btn btn-primary" onclick="buildFromAnswers()">Susun Flowchart dari Jawaban Saya</button></div></div>';
         app.innerHTML = ansGuide + '<div class="card"><div class="between"><h3>Kanvas Flowchart Digital</h3><button class="btn btn-success" onclick="submitExam()">Selesai & Hitung Nilai</button></div><div class="row" style="margin:10px 0"><button class="btn" onclick="addFlowNode(\\'start\\')">+ Mulai</button><button class="btn" onclick="addFlowNode(\\'process\\')">+ Proses</button><button class="btn" onclick="addFlowNode(\\'decision\\')">+ Keputusan</button><button class="btn" onclick="addFlowNode(\\'io\\')">+ Input/Output</button><button class="btn" onclick="addFlowNode(\\'end\\')">+ Selesai</button><button class="btn '+(state.connectMode?'btn-primary':'')+'" onclick="toggleConnect()">'+(state.connectMode?'Klik Asal -> Tujuan':'+ Tambah Panah')+'</button><button class="btn" onclick="resetStarter()">Kerangka Awal</button></div><div class="canvas-wrap"><svg viewBox="0 0 800 580"><defs><marker id="arr" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="12" refX="11" refY="6" orient="auto"><polygon points="0 1,13 6,0 11" fill="#0F2337"/></marker></defs>'+edgesSvg+nodesSvg+'</svg></div></div>';
       } else if (state.tab === 'nilai') {
         const mine = subs.find(s => s.siswaId === state.user.id);
         if (!mine) {
           app.innerHTML = '<div class="card"><h3>Belum Ada Nilai</h3><p class="muted">Kirim ujian dari tab Flowchart terlebih dahulu.</p></div>';
         } else {
-          app.innerHTML = '<div class="card">' + letterheadHtml('LAPORAN HASIL UJIAN PRAKTIK') + '<div class="between"><div><h2 style="margin-bottom:4px">'+mine.judulKasus+'</h2><p class="muted">'+mine.siswaNama+' · '+mine.siswaKelas+' · NIS: '+mine.siswaNis+'</p></div><div style="text-align:right"><div style="font-size:34px;font-weight:700;color:var(--primary)">'+mine.nilaiAkhir+'</div><div style="font-size:12px;font-weight:600;color:var(--success)">'+mine.interpretasi.level+'</div></div></div><div class="no-print" style="margin-top:10px"><button class="btn btn-primary" onclick="window.print()">Cetak / PDF A4 Lengkap</button></div></div><div class="card"><h3>Rincian Komponen & Interpretasi</h3>'+mine.komponenNilai.map(c=>'<p style="font-size:13px"><strong>'+c.nama+' ('+c.bobot+'%):</strong> '+c.skorMentah+'/100 — '+c.catatan+'</p>').join('')+'<p style="font-size:13px;margin-top:10px"><strong>Interpretasi:</strong> '+mine.interpretasi.ringkasan+'</p><p style="font-size:12px"><strong>Rekomendasi:</strong> '+mine.interpretasi.rekomendasiSiswa+'</p></div><div class="card"><h3>Lampiran Jawaban Tertulis</h3><p style="font-size:12px"><b>Dekomposisi:</b> '+(mine.jawaban.dekomposisi||'-')+'</p><p style="font-size:12px"><b>Abstraksi & Parameter:</b> '+(mine.jawaban.abstraksiParameter||'-')+'</p><p style="font-size:12px"><b>Percabangan:</b> '+(mine.jawaban.logikaPercabangan||'-')+'</p><p style="font-size:12px"><b>Rujukan & Verifikasi:</b> '+(mine.jawaban.sumberRujukan||'-')+' | '+(mine.jawaban.verifikasiKredibilitas||'-')+'</p><p style="font-size:12px"><b>Etika & Keamanan Data:</b> '+(mine.jawaban.keamananEtikaData||'-')+'</p></div>';
+          app.innerHTML = '<div class="card">' + letterheadHtml('LAPORAN HASIL UJIAN PRAKTIK') + '<div class="between"><div><h2 style="margin-bottom:4px">'+esc(mine.judulKasus)+'</h2><p class="muted">'+esc(mine.siswaNama)+' · '+esc(mine.siswaKelas)+' · NIS: '+esc(mine.siswaNis)+'</p></div><div style="text-align:right"><div style="font-size:34px;font-weight:700;color:var(--primary)">'+esc(mine.nilaiAkhir)+'</div><div style="font-size:12px;font-weight:600;color:var(--success)">'+esc(mine.interpretasi.level)+'</div></div></div><div class="no-print" style="margin-top:10px"><button class="btn btn-primary" onclick="window.print()">Cetak / PDF A4 Lengkap</button></div></div><div class="card"><h3>Rincian Komponen & Interpretasi</h3>'+mine.komponenNilai.map(c=>'<p style="font-size:13px"><strong>'+esc(c.nama)+' ('+c.bobot+'%):</strong> '+c.skorMentah+'/100 — '+esc(c.catatan)+'</p>').join('')+'<p style="font-size:13px;margin-top:10px"><strong>Interpretasi:</strong> '+esc(mine.interpretasi.ringkasan)+'</p><p style="font-size:12px"><strong>Rekomendasi:</strong> '+esc(mine.interpretasi.rekomendasiSiswa)+'</p></div><div class="card"><h3>Lampiran Jawaban Tertulis</h3><p style="font-size:12px"><b>Dekomposisi:</b> '+esc(mine.jawaban.dekomposisi||'-')+'</p><p style="font-size:12px"><b>Abstraksi & Parameter:</b> '+esc(mine.jawaban.abstraksiParameter||'-')+'</p><p style="font-size:12px"><b>Percabangan:</b> '+esc(mine.jawaban.logikaPercabangan||'-')+'</p><p style="font-size:12px"><b>Rujukan & Verifikasi:</b> '+esc(mine.jawaban.sumberRujukan||'-')+' | '+esc(mine.jawaban.verifikasiKredibilitas||'-')+'</p><p style="font-size:12px"><b>Etika & Keamanan Data:</b> '+esc(mine.jawaban.keamananEtikaData||'-')+'</p></div>';
         }
       } else {
-        app.innerHTML = '<div class="card"><h3>Profil Siswa</h3><p>'+state.user.nama+' · '+(state.user.kelas||'-')+' · NIS: '+(state.user.nisNip||'-')+'</p></div>';
+        app.innerHTML = '<div class="card"><h3>Profil Siswa</h3><p>'+esc(state.user.nama)+' · '+esc(state.user.kelas||'-')+' · NIS: '+esc(state.user.nisNip||'-')+'</p></div>';
       }
     } else {
+      const noticeBanner = state.notice ? '<div style="background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:12px">'+esc(state.notice)+'</div>' : '';
       if (state.tab === 'ai_soal' || state.tab === 'firebase_soal') {
-        app.innerHTML = '<div class="card"><h3>Buat & Aktifkan Soal APHPI</h3><label>Tempel Tema / SOP Perikanan</label><textarea id="sf-topic" rows="4" placeholder="Masukkan studi kasus atau SOP APHPI..."></textarea><div style="margin-top:10px"><button class="btn btn-primary" onclick="generateOfflineQ()">Generate & Aktifkan Soal</button></div></div>';
+        app.innerHTML = '<div class="card"><h3>Buat & Aktifkan Soal APHPI</h3>'+noticeBanner+'<label>Tempel Tema / SOP Perikanan</label><textarea id="sf-topic" rows="4" placeholder="Masukkan studi kasus atau SOP APHPI..."></textarea><div style="margin-top:10px"><button class="btn btn-primary" onclick="generateOfflineQ()">Generate & Aktifkan Soal</button></div></div>';
       } else if (state.tab === 'rekap') {
-        app.innerHTML = '<div class="card">' + letterheadHtml('REKAP HASIL UJIAN PRAKTIK') + '<div class="between"><h3>Rekap Nilai Siswa ('+subs.length+')</h3><button class="btn btn-primary no-print" onclick="window.print()">Cetak Rekap PDF (A4)</button></div><table><thead><tr><th>Siswa</th><th>Kelas</th><th>Kasus</th><th>Nilai</th><th>Level</th></tr></thead><tbody>'+subs.map(s=>'<tr><td>'+s.siswaNama+'</td><td>'+s.siswaKelas+'</td><td>'+s.judulKasus+'</td><td><strong>'+s.nilaiAkhir+'</strong></td><td>'+s.interpretasi.level+'</td></tr>').join('')+'</tbody></table></div>';
+        app.innerHTML = '<div class="card">' + letterheadHtml('REKAP HASIL UJIAN PRAKTIK') + '<div class="between"><h3>Rekap Nilai Siswa ('+subs.length+')</h3><button class="btn btn-primary no-print" onclick="window.print()">Cetak Rekap PDF (A4)</button></div><table><thead><tr><th>Siswa</th><th>Kelas</th><th>Kasus</th><th>Nilai</th><th>Level</th></tr></thead><tbody>'+subs.map(s=>'<tr><td>'+esc(s.siswaNama)+'</td><td>'+esc(s.siswaKelas)+'</td><td>'+esc(s.judulKasus)+'</td><td><strong>'+esc(s.nilaiAkhir)+'</strong></td><td>'+esc(s.interpretasi.level)+'</td></tr>').join('')+'</tbody></table></div>';
       } else {
         const users = load(K_USERS, []);
-        app.innerHTML = '<div class="card"><h3>Panel ' + state.user.role.toUpperCase() + ' · ' + SEED.school.nama + '</h3><p class="muted">Total Akun: '+users.length+' · Total Soal: '+load(K_QS,[]).length+' · Total Hasil: '+subs.length+'</p><p class="muted">Mode: Simulasi Lokal (Offline Ready)</p></div>';
+        app.innerHTML = '<div class="card"><h3>Panel ' + esc(state.user.role.toUpperCase()) + ' · ' + esc(SEED.school.nama) + '</h3><p class="muted">Total Akun: '+users.length+' · Total Soal: '+load(K_QS,[]).length+' · Total Hasil: '+subs.length+'</p><p class="muted">Mode: Simulasi Lokal (Offline Ready)</p></div>';
       }
     }
   }

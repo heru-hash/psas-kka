@@ -69,4 +69,8 @@
     box-shadow: none !important;
     border: none !important;
   }
+
+  .print-container .overflow-x-auto {
+    overflow: visible !important;
+  }
 }
