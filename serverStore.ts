@@ -2,20 +2,21 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { FirebaseApp, getApps, initializeApp } from "firebase/app";
+import { getApps, initializeApp } from "firebase/app";
+import type { FirebaseApp } from "firebase/app";
 import {
   collection,
   deleteDoc,
   doc,
-  Firestore,
   getDoc,
   getDocs,
   getFirestore,
   setDoc,
   updateDoc,
 } from "firebase/firestore/lite";
-import { DEFAULT_QUESTIONS, DEFAULT_USERS } from "./src/data/defaultData";
-import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types";
+import type { Firestore } from "firebase/firestore/lite";
+import { DEFAULT_QUESTIONS, DEFAULT_USERS } from "./src/data/defaultData.ts";
+import type { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,14 +25,34 @@ const DATA_DIR = path.resolve(__dirname, ".data");
 const STORE_FILE = path.resolve(DATA_DIR, "kka-store.json");
 const TMP_STORE_FILE = path.resolve(DATA_DIR, "kka-store.tmp.json");
 
+const SESSION_KEY_FILE = path.resolve(DATA_DIR, "session.key");
+
 if (
   !STORE_FILE.startsWith(DATA_DIR + path.sep) ||
-  !TMP_STORE_FILE.startsWith(DATA_DIR + path.sep)
+  !TMP_STORE_FILE.startsWith(DATA_DIR + path.sep) ||
+  !SESSION_KEY_FILE.startsWith(DATA_DIR + path.sep)
 ) {
   throw new Error("Invalid data store path boundary");
 }
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+function resolveSessionSecret(): string {
+  const fromEnv = (process.env.SESSION_SECRET || "").trim();
+  if (fromEnv) return fromEnv;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(SESSION_KEY_FILE)) {
+      const existing = fs.readFileSync(SESSION_KEY_FILE, "utf8").trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    fs.writeFileSync(SESSION_KEY_FILE, generated, { encoding: "utf8", mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString("hex");
+  }
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const FIREBASE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
@@ -372,7 +393,8 @@ export async function authenticateCredentials(
   identifier: string,
   password: string
 ): Promise<{ token: string; user: UserAccount } | { error: string; status: number }> {
-  const clean = identifier.trim().toLowerCase();
+  const clean = identifier.trim().toLowerCase().replace(/\s+/g, " ");
+  const cleanCompact = clean.replace(/[\s-]+/g, "");
   if (!clean) {
     return { error: "Masukkan User (Username, NIS, atau Email) terlebih dahulu.", status: 400 };
   }
@@ -387,11 +409,12 @@ export async function authenticateCredentials(
     const emailLower = u.email.toLowerCase();
     const usernamePart = emailLower.split("@")[0] || "";
     const nisLower = (u.nisNip || "").trim().toLowerCase();
-    const namaLower = u.nama.trim().toLowerCase();
+    const nisCompact = nisLower.replace(/[\s-]+/g, "");
+    const namaLower = u.nama.trim().toLowerCase().replace(/\s+/g, " ");
     return (
       emailLower === clean ||
       usernamePart === clean ||
-      (nisLower && nisLower !== "-" && nisLower === clean) ||
+      (nisLower && nisLower !== "-" && (nisLower === clean || nisCompact === cleanCompact)) ||
       namaLower === clean
     );
   });

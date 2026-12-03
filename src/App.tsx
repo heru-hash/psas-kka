@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Database, Download, LogOut, X } from "lucide-react";
 import { AdminTab, AdminWorkspace } from "./components/AdminWorkspace";
 import { BottomNav } from "./components/BottomNav";
@@ -59,11 +59,14 @@ export default function App() {
   const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [showFirebaseModal, setShowFirebaseModal] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const googleLoginBusyRef = useRef(false);
 
   const handleSessionExpiredIfNeeded = useCallback((err: unknown) => {
     if (err instanceof Error && err.message.includes("Sesi login")) {
       clearServerSession();
       setCurrentUser(null);
+      setSessionNotice(err.message);
       return true;
     }
     return false;
@@ -139,9 +142,14 @@ export default function App() {
       unsubscribeAuth = subscribeAuthReady(async (fbUser) => {
         if (!mounted) return;
         setStorageStatus(getFirebaseRuntimeStatus());
-        if (fbUser && fbUser.emailVerified && !hasActiveServerSession()) {
+        if (
+          fbUser &&
+          fbUser.emailVerified &&
+          !hasActiveServerSession() &&
+          !googleLoginBusyRef.current
+        ) {
           const restored = await exchangeFirebaseUserForServerSession(fbUser);
-          if (mounted && restored) {
+          if (mounted && restored && !googleLoginBusyRef.current) {
             await enterWorkspaceForUser(restored);
           }
         }
@@ -185,13 +193,20 @@ export default function App() {
   }, [currentUser, refreshSubmissionsOnly]);
 
   const handleLoginCredentials = async (identifier: string, password: string) => {
+    setSessionNotice(null);
     const { user } = await loginWithCredentials(identifier, password);
     await enterWorkspaceForUser(user);
   };
 
   const handleLoginGoogle = async (roleHint: UserRole, rosterStudent?: UserAccount | null) => {
-    const { user } = await loginWithGoogle({ roleHint, rosterStudent });
-    await enterWorkspaceForUser(user);
+    setSessionNotice(null);
+    googleLoginBusyRef.current = true;
+    try {
+      const { user } = await loginWithGoogle({ roleHint, rosterStudent });
+      await enterWorkspaceForUser(user);
+    } finally {
+      googleLoginBusyRef.current = false;
+    }
   };
 
   const handleLogout = async () => {
@@ -255,6 +270,8 @@ export default function App() {
           onLoginGoogle={handleLoginGoogle}
           storageMode={storageStatus.mode}
           projectId={storageStatus.projectId}
+          externalError={sessionNotice}
+          onClearExternalError={() => setSessionNotice(null)}
           onOpenQuickFirebaseModal={() => setShowFirebaseModal(true)}
         />
 

@@ -319,11 +319,10 @@ export async function fetchPublicRoster(): Promise<UserAccount[]> {
   return DEFAULT_USERS.filter((u) => u.role === "siswa" && u.aktif).map(stripPassword);
 }
 
-// Exchange active Firebase Google user for server Bearer session
-export async function exchangeFirebaseUserForServerSession(
+async function exchangeFirebaseUserForServerSessionInternal(
   fbUser: FirebaseAuthUser,
   options?: { roleHint?: UserRole; rosterStudentId?: string }
-): Promise<UserAccount | null> {
+): Promise<{ user: UserAccount | null; error?: string }> {
   try {
     const idToken = await fbUser.getIdToken();
     const resp = await fetch("/api/auth/google-exchange", {
@@ -335,17 +334,61 @@ export async function exchangeFirebaseUserForServerSession(
         rosterStudentId: options?.rosterStudentId,
       }),
     });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { token?: string; user?: UserAccount };
-    if (data.token && data.user) {
-      serverAuthToken = data.token;
-      serverSyncAvailable = true;
-      return data.user;
+    const text = await resp.text();
+    let data: { token?: string; user?: UserAccount; message?: string } = {};
+    try {
+      data = text ? (JSON.parse(text) as typeof data) : {};
+    } catch {
+      return {
+        user: null,
+        error: "Server ujian tidak merespons dengan benar saat verifikasi Google.",
+      };
     }
-    return null;
+    if (!resp.ok || !data.token || !data.user) {
+      return {
+        user: null,
+        error: data.message || "Verifikasi sesi Google di server gagal.",
+      };
+    }
+    serverAuthToken = data.token;
+    serverSyncAvailable = true;
+    return { user: data.user };
   } catch {
-    return null;
+    return {
+      user: null,
+      error: "Koneksi ke server ujian terputus saat memverifikasi akun Google.",
+    };
   }
+}
+
+// Exchange active Firebase Google user for server Bearer session
+export async function exchangeFirebaseUserForServerSession(
+  fbUser: FirebaseAuthUser,
+  options?: { roleHint?: UserRole; rosterStudentId?: string }
+): Promise<UserAccount | null> {
+  const result = await exchangeFirebaseUserForServerSessionInternal(fbUser, options);
+  return result.user;
+}
+
+function formatGoogleAuthError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes("auth/popup-blocked")) {
+    return new Error(
+      "Jendela login Google diblokir oleh browser. Izinkan pop-up untuk situs ini atau gunakan login User & Kata Sandi di atas."
+    );
+  }
+  if (msg.includes("auth/popup-closed-by-user") || msg.includes("auth/cancelled-popup-request")) {
+    return new Error("Login Google dibatalkan sebelum selesai.");
+  }
+  if (msg.includes("auth/unauthorized-domain")) {
+    return new Error(
+      "Domain aplikasi belum terdaftar di Authorized Domains Firebase Auth. Gunakan login User & Kata Sandi di atas agar langsung masuk."
+    );
+  }
+  if (msg.includes("auth/network-request-failed")) {
+    return new Error("Koneksi internet bermasalah saat menghubungi Google Auth.");
+  }
+  return err instanceof Error ? err : new Error("Gagal masuk dengan Google.");
 }
 
 // Google Sign-In (Firebase Auth + Server Sync)
@@ -359,30 +402,63 @@ export async function loginWithGoogle(options?: {
 
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
-  const cred = await signInWithPopup(firebaseAuthInstance, provider);
+
+  let cred;
+  try {
+    cred = await signInWithPopup(firebaseAuthInstance, provider);
+  } catch (err) {
+    throw formatGoogleAuthError(err);
+  }
+
   const fbUser = cred.user;
   const email = (fbUser.email || "").toLowerCase();
   const uid = fbUser.uid;
 
+  const cfg = getStoredFirebaseConfig();
+  const isCustomProject = Boolean(cfg.projectId && cfg.projectId !== defaultAppletConfig.projectId);
+
   // Exchange verified Google ID token for shared cross-device server session
-  const serverUser = await exchangeFirebaseUserForServerSession(fbUser, {
+  const exchange = await exchangeFirebaseUserForServerSessionInternal(fbUser, {
     roleHint: options?.roleHint,
     rosterStudentId: options?.rosterStudent?.id,
   });
 
-  let resolvedRole: UserRole = serverUser?.role || options?.roleHint || "siswa";
+  if (!exchange.user && !isCustomProject) {
+    throw new Error(
+      exchange.error ||
+        "Gagal menghubungkan akun Google ke server ujian. Silakan coba lagi atau gunakan User & Kata Sandi."
+    );
+  }
+
+  const serverUser = exchange.user;
+  let resolvedRole: UserRole = serverUser?.role || (email === ADMIN_EMAIL ? "admin" : "siswa");
   let resolvedName = serverUser?.nama || fbUser.displayName || email.split("@")[0] || "Pengguna";
   let resolvedKelas = serverUser?.kelas || options?.rosterStudent?.kelas;
   let resolvedNis = serverUser?.nisNip || options?.rosterStudent?.nisNip || "-";
+  let existingUserSnapData: Partial<UserAccount> | null = null;
+  let adminAlreadyExists = false;
 
   if (email === ADMIN_EMAIL) {
     resolvedRole = "admin";
     resolvedName = fbUser.displayName || "Heru (Admin SMKN 1 Sidayu)";
+    try {
+      const [adminSnap, userSnap] = await Promise.all([
+        getDoc(doc(firebaseDbInstance, "admins", uid)),
+        getDoc(doc(firebaseDbInstance, "users", uid)),
+      ]);
+      adminAlreadyExists = adminSnap.exists();
+      if (userSnap.exists()) {
+        existingUserSnapData = userSnap.data() as Partial<UserAccount>;
+      }
+    } catch {
+      // ignore read fallback
+    }
   } else {
     try {
       const adminSnap = await getDoc(doc(firebaseDbInstance, "admins", uid));
       if (adminSnap.exists()) {
         resolvedRole = "admin";
+        adminAlreadyExists = true;
       } else {
         const teacherSnap = await getDoc(doc(firebaseDbInstance, "teachers", uid));
         if (teacherSnap.exists()) {
@@ -391,50 +467,80 @@ export async function loginWithGoogle(options?: {
       }
       const userSnap = await getDoc(doc(firebaseDbInstance, "users", uid));
       if (userSnap.exists()) {
-        const existingData = userSnap.data() as UserAccount;
-        resolvedRole = existingData.role;
-        resolvedName = existingData.nama || resolvedName;
-        resolvedKelas = existingData.kelas || resolvedKelas;
-        resolvedNis = existingData.nisNip || resolvedNis;
+        existingUserSnapData = userSnap.data() as Partial<UserAccount>;
+        resolvedRole = existingUserSnapData.role || resolvedRole;
+        resolvedName = existingUserSnapData.nama || resolvedName;
+        resolvedKelas = existingUserSnapData.kelas || resolvedKelas;
+        resolvedNis = existingUserSnapData.nisNip || resolvedNis;
       }
     } catch {
       // ignore fallback
     }
   }
 
-  if (options?.rosterStudent && resolvedRole === "siswa") {
+  if (options?.rosterStudent && resolvedRole === "siswa" && !existingUserSnapData) {
     resolvedName = options.rosterStudent.nama;
     resolvedKelas = options.rosterStudent.kelas;
     resolvedNis = options.rosterStudent.nisNip || "-";
   }
 
-  const account: UserAccount = serverUser || {
-    id: uid,
-    uid,
-    nama: resolvedName,
-    email,
-    role: resolvedRole,
-    kelas: resolvedRole === "siswa" ? resolvedKelas || "X APHPi 1" : undefined,
-    nisNip: resolvedNis,
-    aktif: true,
-    dibuatPada: new Date().toISOString(),
-  };
-
-  const firestorePayload: Record<string, unknown> = {
-    id: account.id,
-    uid: account.uid || uid,
-    nama: account.nama,
-    email: account.email,
-    role: account.role,
-    aktif: account.aktif,
-    dibuatPada: account.dibuatPada,
-  };
-  if (account.kelas) firestorePayload.kelas = account.kelas;
-  if (account.nisNip) firestorePayload.nisNip = account.nisNip;
+  const account: UserAccount = serverUser
+    ? {
+        ...serverUser,
+        uid,
+      }
+    : {
+        id: uid,
+        uid,
+        nama: resolvedName,
+        email,
+        role: resolvedRole,
+        kelas: resolvedRole === "siswa" ? resolvedKelas || "X APHPi 1" : undefined,
+        nisNip: resolvedNis,
+        aktif: true,
+        dibuatPada: existingUserSnapData?.dibuatPada || new Date().toISOString(),
+      };
 
   try {
-    await setDoc(doc(firebaseDbInstance, "users", uid), firestorePayload, { merge: true });
-    if (resolvedRole === "admin" && email === ADMIN_EMAIL) {
+    if (existingUserSnapData) {
+      if (email === ADMIN_EMAIL || resolvedRole === "admin") {
+        const adminPayload: Record<string, unknown> = {
+          id: existingUserSnapData.id || account.id,
+          uid,
+          nama: account.nama,
+          email: account.email,
+          role: "admin",
+          aktif: true,
+          dibuatPada: existingUserSnapData.dibuatPada || account.dibuatPada,
+        };
+        if (account.nisNip) adminPayload.nisNip = account.nisNip;
+        await setDoc(doc(firebaseDbInstance, "users", uid), adminPayload, { merge: true });
+      } else {
+        // Non-admin update must only touch ['nama', 'kelas', 'nisNip'] per firestore.rules
+        const updateFields: Record<string, unknown> = {
+          nama: account.nama,
+        };
+        if (account.kelas) updateFields.kelas = account.kelas;
+        if (account.nisNip) updateFields.nisNip = account.nisNip;
+        await updateDoc(doc(firebaseDbInstance, "users", uid), updateFields);
+      }
+    } else if (email === ADMIN_EMAIL || resolvedRole === "siswa") {
+      // Non-admins can only create users/{uid} when role == 'siswa' per firestore.rules
+      const createPayload: Record<string, unknown> = {
+        id: uid,
+        uid,
+        nama: account.nama,
+        email: account.email,
+        role: email === ADMIN_EMAIL ? "admin" : "siswa",
+        aktif: account.aktif,
+        dibuatPada: account.dibuatPada,
+      };
+      if (account.kelas) createPayload.kelas = account.kelas;
+      if (account.nisNip) createPayload.nisNip = account.nisNip;
+      await setDoc(doc(firebaseDbInstance, "users", uid), createPayload);
+    }
+
+    if (resolvedRole === "admin" && email === ADMIN_EMAIL && !adminAlreadyExists) {
       await setDoc(doc(firebaseDbInstance, "admins", uid), {
         uid,
         email,
@@ -465,17 +571,28 @@ export async function loginWithCredentials(
     throw new Error("Masukkan kata sandi terlebih dahulu.");
   }
 
-  const resp = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier: clean, password }),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identifier: clean, password }),
+    });
+  } catch {
+    throw new Error(
+      "Tidak dapat terhubung ke server ujian. Periksa koneksi internet Anda lalu coba lagi."
+    );
+  }
 
-  const data = (await resp.json()) as {
-    token?: string;
-    user?: UserAccount;
-    message?: string;
-  };
+  const rawText = await resp.text();
+  let data: { token?: string; user?: UserAccount; message?: string } = {};
+  try {
+    data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+  } catch {
+    throw new Error(
+      "Server ujian sedang memulai ulang atau tidak merespons JSON. Muat ulang halaman lalu coba masuk kembali."
+    );
+  }
 
   if (!resp.ok || !data.token || !data.user) {
     throw new Error(data.message || "User atau kata sandi tidak sesuai.");
@@ -509,7 +626,8 @@ async function apiFetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const data = (await resp.json().catch(() => ({}))) as T & { message?: string; error?: string };
   if (resp.status === 401) {
     serverAuthToken = null;
-    throw new Error(data.message || "Sesi login telah berakhir. Silakan masuk kembali.");
+    const msg = data.message || "Sesi login telah berakhir. Silakan masuk kembali.";
+    throw new Error(msg.includes("Sesi login") ? msg : `Sesi login berakhir: ${msg}`);
   }
   if (!resp.ok) {
     throw new Error(data.message || "Gagal berkomunikasi dengan server rekap.");

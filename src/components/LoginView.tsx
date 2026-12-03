@@ -22,6 +22,8 @@ interface LoginViewProps {
   onLoginGoogle: (roleHint: UserRole, rosterStudent?: UserAccount | null) => Promise<void>;
   storageMode: "firebase" | "local";
   projectId?: string;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
   onOpenQuickFirebaseModal: () => void;
 }
 
@@ -31,6 +33,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onLoginGoogle,
   storageMode,
   projectId,
+  externalError,
+  onClearExternalError,
   onOpenQuickFirebaseModal,
 }) => {
   const [selectedRole, setSelectedRole] = useState<UserRole>("siswa");
@@ -58,13 +62,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
   }, [users, selectedClass, studentSearch]);
 
   const selectedStudent = useMemo(
-    () => classStudents.find((s) => s.id === selectedStudentId) || classStudents[0] || null,
+    () => classStudents.find((s) => s.id === selectedStudentId) || null,
     [classStudents, selectedStudentId]
   );
 
+  const clearErrors = () => {
+    setError(null);
+    onClearExternalError?.();
+  };
+
   const handleRoleSwitch = (role: UserRole) => {
     setSelectedRole(role);
-    setError(null);
+    clearErrors();
     if (role !== "siswa") {
       setShowStudentFinder(false);
     }
@@ -73,11 +82,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handlePickStudent = (student: UserAccount) => {
     setSelectedStudentId(student.id);
     setIdentifier(student.nisNip && student.nisNip !== "-" ? student.nisNip : student.email);
-    setError(null);
+    clearErrors();
   };
 
   const handleQuickFillDemo = () => {
-    setError(null);
+    clearErrors();
     if (selectedRole === "siswa") {
       const sample = users.find((u) => u.role === "siswa" && u.aktif);
       setIdentifier(sample?.nisNip || "X1-01");
@@ -93,7 +102,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    clearErrors();
+    if (!identifier.trim()) {
+      setError("Masukkan User (NIS, Username, Nama, atau Email) terlebih dahulu.");
+      return;
+    }
+    if (!password) {
+      setError("Masukkan kata sandi terlebih dahulu.");
+      return;
+    }
     setLoading(true);
     try {
       await onLoginCredentials(identifier, password);
@@ -105,7 +122,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const handleGoogleClick = async () => {
-    setError(null);
+    clearErrors();
     setLoading(true);
     try {
       await onLoginGoogle(selectedRole, selectedRole === "siswa" ? selectedStudent : null);
@@ -115,6 +132,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setLoading(false);
     }
   };
+
+  const activeError = error || externalError;
 
   return (
     <div className="min-h-screen bg-[#F4F8FB] flex flex-col justify-between px-4 py-6 sm:px-6 lg:px-8">
@@ -283,10 +302,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
 
                   <select
-                    value={selectedStudent?.id || ""}
+                    value={selectedStudentId}
                     onChange={(e) => {
                       const picked = classStudents.find((s) => s.id === e.target.value);
                       if (picked) handlePickStudent(picked);
+                      else setSelectedStudentId("");
                     }}
                     className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-[#DCE7F0] rounded-lg text-xs font-medium text-[#0F2337]"
                   >
@@ -302,7 +322,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleSubmitForm} className="space-y-4">
+          <form onSubmit={handleSubmitForm} noValidate className="space-y-4">
             <div>
               <label
                 htmlFor="login-user"
@@ -373,12 +393,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             </div>
 
-            {error && (
+            {activeError && (
               <div
                 role="alert"
                 className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs"
               >
-                {error}
+                {activeError}
               </div>
             )}
 

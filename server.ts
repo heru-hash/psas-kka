@@ -1,4 +1,5 @@
-import express, { Request, Response } from "express";
+import express from "express";
+import type { Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
@@ -16,11 +17,11 @@ import {
   listUsersForCaller,
   saveQuestionByStaff,
   saveSubmissionForCaller,
-  StoredUser,
   upsertUserByAdmin,
   verifySessionToken,
-} from "./serverStore";
-import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types";
+} from "./serverStore.ts";
+import type { StoredUser } from "./serverStore.ts";
+import type { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types.ts";
 
 dotenv.config();
 
@@ -41,7 +42,7 @@ function requireAuth(req: Request, res: Response): StoredUser | null {
   if (!caller) {
     res.status(401).json({
       error: "UNAUTHORIZED",
-      message: "Sesi berakhir atau tidak valid. Silakan masuk kembali.",
+      message: "Sesi login berakhir atau tidak valid. Silakan masuk kembali.",
     });
     return null;
   }

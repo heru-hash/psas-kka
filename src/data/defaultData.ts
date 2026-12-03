@@ -1,4 +1,4 @@
-import { ExamQuestion, FlowEdge, FlowNode, UserAccount } from "../types";
+import type { ExamQuestion, FlowEdge, FlowNode, UserAccount } from "../types.ts";
 
 export const SCHOOL_INFO = {
   nama: "SMKN 1 SIDAYU GRESIK",
