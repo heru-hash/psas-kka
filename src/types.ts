@@ -5,7 +5,8 @@ export interface UserAccount {
   uid?: string;
   nama: string;
   email: string;
-  password: string;
+  password?: string;
+  hasCustomPassword?: boolean;
   role: UserRole;
   kelas?: string;
   nisNip?: string;

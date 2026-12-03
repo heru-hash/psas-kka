@@ -23,6 +23,7 @@ interface AdminWorkspaceProps {
   onActivateQuestion: (id: string) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
   onUpdateSubmission: (s: StudentSubmission) => Promise<void>;
+  onRefreshSubmissions?: () => Promise<void>;
   onFirebaseChanged: () => Promise<void>;
   onDownloadSingleFile: () => void;
 }
@@ -43,6 +44,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   onActivateQuestion,
   onDeleteQuestion,
   onUpdateSubmission,
+  onRefreshSubmissions,
   onFirebaseChanged,
   onDownloadSingleFile,
 }) => {
@@ -342,14 +344,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           </div>
                         ) : (
                           <div className="flex items-center gap-2">
-                            <span className="font-mono-num text-slate-700">
-                              {u.password || "123"}
+                            <span className="text-slate-600">
+                              {u.hasCustomPassword ? "Kustom (Terenkripsi)" : "Bawaan (123)"}
                             </span>
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingPwId(u.id);
-                                setPwDraft(u.password || "123");
+                                setPwDraft("");
                               }}
                               className="px-2 py-1 rounded-lg bg-[#F4F8FB] hover:bg-sky-50 text-[#0369A1] border border-[#DCE7F0] inline-flex items-center gap-1"
                               title="Ubah kata sandi"
@@ -469,6 +471,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           users={users}
           submissions={submissions}
           onUpdateSubmission={onUpdateSubmission}
+          onRefreshSubmissions={onRefreshSubmissions}
         />
       )}
     </div>

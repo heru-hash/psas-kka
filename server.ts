@@ -1,9 +1,26 @@
-import express from "express";
+import express, { Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
 import { createServer as createViteServer } from "vite";
+import {
+  activateQuestionByStaff,
+  authenticateCredentials,
+  deleteQuestionByStaff,
+  deleteUserByAdmin,
+  exchangeGoogleSession,
+  getPublicRoster,
+  listQuestionsForCaller,
+  listSubmissionsForCaller,
+  listUsersForCaller,
+  saveQuestionByStaff,
+  saveSubmissionForCaller,
+  StoredUser,
+  upsertUserByAdmin,
+  verifySessionToken,
+} from "./serverStore";
+import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types";
 
 dotenv.config();
 
@@ -12,20 +29,179 @@ const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 
+function extractBearerToken(req: Request): string {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return "";
+  return header.slice("Bearer ".length).trim();
+}
+
+function requireAuth(req: Request, res: Response): StoredUser | null {
+  const token = extractBearerToken(req);
+  const caller = verifySessionToken(token);
+  if (!caller) {
+    res.status(401).json({
+      error: "UNAUTHORIZED",
+      message: "Sesi berakhir atau tidak valid. Silakan masuk kembali.",
+    });
+    return null;
+  }
+  return caller;
+}
+
+function requireRoles(req: Request, res: Response, roles: UserRole[]): StoredUser | null {
+  const caller = requireAuth(req, res);
+  if (!caller) return null;
+  if (!roles.includes(caller.role)) {
+    res.status(403).json({
+      error: "FORBIDDEN",
+      message: "Anda tidak memiliki hak akses untuk tindakan ini.",
+    });
+    return null;
+  }
+  return caller;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "4mb" }));
 
   // Health check
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      sharedSync: true,
     });
   });
 
-  // Generate structured KKA APHPI exam question using Gemini API
+  // Public student roster names/NIS only (no emails, no passwords, no staff accounts) for login dropdown
+  app.get("/api/public-roster", (_req, res) => {
+    res.json({ roster: getPublicRoster() });
+  });
+
+  // Auth: User & Password login
+  app.post("/api/auth/login", (req, res) => {
+    const identifier = typeof req.body?.identifier === "string" ? req.body.identifier : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const result = authenticateCredentials(identifier, password);
+    if ("error" in result) {
+      return res.status(result.status).json({ error: "AUTH_FAILED", message: result.error });
+    }
+    return res.json(result);
+  });
+
+  // Auth: Exchange verified Firebase Google ID token for server session Bearer token
+  app.post("/api/auth/google-exchange", async (req, res) => {
+    const idToken = typeof req.body?.idToken === "string" ? req.body.idToken : "";
+    const roleHint = req.body?.roleHint as UserRole | undefined;
+    const rosterStudentId =
+      typeof req.body?.rosterStudentId === "string" ? req.body.rosterStudentId : undefined;
+    const result = await exchangeGoogleSession({ idToken, roleHint, rosterStudentId });
+    if ("error" in result) {
+      return res.status(result.status).json({ error: "GOOGLE_AUTH_FAILED", message: result.error });
+    }
+    return res.json(result);
+  });
+
+  // Users CRUD (protected)
+  app.get("/api/users", (req, res) => {
+    const caller = requireAuth(req, res);
+    if (!caller) return;
+    res.json({ users: listUsersForCaller(caller) });
+  });
+
+  app.post("/api/users", (req, res) => {
+    const caller = requireRoles(req, res, ["admin"]);
+    if (!caller) return;
+    const body = req.body?.user as UserAccount | undefined;
+    if (!body || typeof body.nama !== "string" || typeof body.email !== "string") {
+      return res.status(400).json({ error: "INVALID_USER", message: "Data akun tidak lengkap." });
+    }
+    if (body.id === caller.id && (body.role !== "admin" || body.aktif === false)) {
+      return res.status(400).json({
+        error: "SELF_LOCKOUT",
+        message: "Admin tidak dapat menonaktifkan atau menurunkan peran akunnya sendiri.",
+      });
+    }
+    const users = upsertUserByAdmin(body);
+    return res.json({ users });
+  });
+
+  app.delete("/api/users/:id", (req, res) => {
+    const caller = requireRoles(req, res, ["admin"]);
+    if (!caller) return;
+    const targetId = String(req.params.id || "").trim();
+    if (!targetId || targetId === caller.id) {
+      return res.status(400).json({ error: "INVALID_DELETE", message: "Tidak dapat menghapus akun ini." });
+    }
+    const users = deleteUserByAdmin(targetId);
+    return res.json({ users });
+  });
+
+  // Questions CRUD (protected)
+  app.get("/api/questions", (req, res) => {
+    const caller = requireAuth(req, res);
+    if (!caller) return;
+    res.json({ questions: listQuestionsForCaller(caller) });
+  });
+
+  app.post("/api/questions", (req, res) => {
+    const caller = requireRoles(req, res, ["guru", "admin"]);
+    if (!caller) return;
+    const question = req.body?.question as ExamQuestion | undefined;
+    if (!question || typeof question.id !== "string" || typeof question.judulKasus !== "string") {
+      return res.status(400).json({ error: "INVALID_QUESTION", message: "Format soal tidak valid." });
+    }
+    const questions = saveQuestionByStaff({
+      ...question,
+      dibuatOleh: question.dibuatOleh || caller.nama,
+      guruEmail: question.guruEmail || caller.email,
+    });
+    return res.json({ questions });
+  });
+
+  app.post("/api/questions/:id/activate", (req, res) => {
+    const caller = requireRoles(req, res, ["guru", "admin"]);
+    if (!caller) return;
+    const questionId = String(req.params.id || "").trim();
+    const questions = activateQuestionByStaff(questionId);
+    return res.json({ questions });
+  });
+
+  app.delete("/api/questions/:id", (req, res) => {
+    const caller = requireRoles(req, res, ["guru", "admin"]);
+    if (!caller) return;
+    const questionId = String(req.params.id || "").trim();
+    const questions = deleteQuestionByStaff(questionId);
+    return res.json({ questions });
+  });
+
+  // Submissions CRUD (cross-device shared recap!)
+  app.get("/api/submissions", (req, res) => {
+    const caller = requireAuth(req, res);
+    if (!caller) return;
+    res.json({ submissions: listSubmissionsForCaller(caller) });
+  });
+
+  app.post("/api/submissions", (req, res) => {
+    const caller = requireAuth(req, res);
+    if (!caller) return;
+    const submission = req.body?.submission as StudentSubmission | undefined;
+    if (!submission || typeof submission.questionId !== "string") {
+      return res.status(400).json({ error: "INVALID_SUBMISSION", message: "Data hasil ujian tidak valid." });
+    }
+    const result = saveSubmissionForCaller(caller, submission);
+    if ("error" in result) {
+      return res.status(result.status).json({ error: "SUBMISSION_DENIED", message: result.error });
+    }
+    return res.json({ submissions: result.submissions });
+  });
+
+  // Generate structured KKA APHPI exam question using Gemini API (staff only)
   app.post("/api/generate-question", async (req, res) => {
+    const caller = requireRoles(req, res, ["guru", "admin"]);
+    if (!caller) return;
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return res.status(503).json({

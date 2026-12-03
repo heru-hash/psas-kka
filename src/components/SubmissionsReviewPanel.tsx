@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Award, CheckCircle2, Download, Eye, Printer, Search, ShieldAlert, X } from "lucide-react";
+import { Award, CheckCircle2, Download, Eye, Printer, RefreshCw, Search, ShieldAlert, X } from "lucide-react";
 import { StudentSubmission, UserAccount } from "../types";
 import { FlowchartCanvas } from "./FlowchartCanvas";
 import { SchoolLetterhead } from "./SchoolLetterhead";
@@ -9,6 +9,7 @@ interface SubmissionsReviewPanelProps {
   users?: UserAccount[];
   submissions: StudentSubmission[];
   onUpdateSubmission: (updated: StudentSubmission) => Promise<void>;
+  onRefreshSubmissions?: () => Promise<void>;
 }
 
 export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
@@ -16,6 +17,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
   users = [],
   submissions,
   onUpdateSubmission,
+  onRefreshSubmissions,
 }) => {
   const [classFilter, setClassFilter] = useState<"ALL" | "X APHPi 1" | "X APHPi 2">("ALL");
   const [search, setSearch] = useState("");
@@ -23,6 +25,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
   const [overrideScore, setOverrideScore] = useState<string>("");
   const [teacherNote, setTeacherNote] = useState<string>("");
   const [savingReview, setSavingReview] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -187,6 +190,24 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onRefreshSubmissions && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={async () => {
+                  setRefreshing(true);
+                  try {
+                    await onRefreshSubmissions();
+                  } finally {
+                    setRefreshing(false);
+                  }
+                }}
+                className="min-h-[40px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 text-[#0369A1] border border-sky-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+                {refreshing ? "Menyegarkan..." : "Segarkan Rekap"}
+              </button>
+            )}
             <button
               type="button"
               onClick={handlePrintClassRecap}

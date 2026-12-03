@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { CheckCircle2, Cpu, FileUp, Sparkles, Upload } from "lucide-react";
 import { generateLocalAphpiQuestion } from "../data/defaultData";
+import { getServerAuthHeaders } from "../services/firebaseService";
 import { ExamQuestion } from "../types";
 
 interface QuestionGeneratorPanelProps {
@@ -65,7 +66,10 @@ export const QuestionGeneratorPanel: React.FC<QuestionGeneratorPanelProps> = ({
     try {
       const res = await fetch("/api/generate-question", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...getServerAuthHeaders(),
+        },
         body: JSON.stringify({ topicText, focusCategory, difficulty }),
       });
       const data = await res.json();

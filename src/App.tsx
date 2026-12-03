@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Database, Download, LogOut, X } from "lucide-react";
 import { AdminTab, AdminWorkspace } from "./components/AdminWorkspace";
 import { BottomNav } from "./components/BottomNav";
@@ -9,11 +9,14 @@ import { TeacherTab, TeacherWorkspace } from "./components/TeacherWorkspace";
 import { SCHOOL_INFO } from "./data/defaultData";
 import {
   activateQuestion,
+  clearServerSession,
+  exchangeFirebaseUserForServerSession,
+  fetchPublicRoster,
   fetchQuestions,
   fetchSubmissions,
   fetchUsers,
   getFirebaseRuntimeStatus,
-  getSavedSessionUser,
+  hasActiveServerSession,
   initFirebaseFromConfig,
   loginWithCredentials,
   loginWithGoogle,
@@ -39,52 +42,138 @@ export default function App() {
     projectId: string;
     googleSignedIn: boolean;
     googleEmail: string | null;
+    serverSynced: boolean;
     error: string | null;
-  }>({ mode: "local", projectId: "", googleSignedIn: false, googleEmail: null, error: null });
+  }>({
+    mode: "local",
+    projectId: "",
+    googleSignedIn: false,
+    googleEmail: null,
+    serverSynced: false,
+    error: null,
+  });
 
   const [studentTab, setStudentTab] = useState<StudentTab>("soal");
   const [teacherTab, setTeacherTab] = useState<TeacherTab>("ai_soal");
   const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [showFirebaseModal, setShowFirebaseModal] = useState(false);
 
-  const loadAllData = async (sessionUser?: UserAccount | null) => {
-    const activeUser = sessionUser === undefined ? currentUser : sessionUser;
-    const [uList, qList, sList] = await Promise.all([
-      fetchUsers(),
-      fetchQuestions(),
-      fetchSubmissions(activeUser),
-    ]);
-    setUsers(uList);
-    setQuestions(qList);
-    setSubmissions(sList);
-    setStorageStatus(getFirebaseRuntimeStatus());
-  };
+  const handleSessionExpiredIfNeeded = useCallback((err: unknown) => {
+    if (err instanceof Error && err.message.includes("Sesi login")) {
+      clearServerSession();
+      setCurrentUser(null);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const loadAllData = useCallback(
+    async (sessionUser?: UserAccount | null) => {
+      const activeUser = sessionUser === undefined ? currentUser : sessionUser;
+      if (!activeUser) {
+        const roster = await fetchPublicRoster();
+        setUsers(roster);
+        setStorageStatus(getFirebaseRuntimeStatus());
+        return;
+      }
+
+      try {
+        const [uList, qList, sList] = await Promise.all([
+          fetchUsers(),
+          fetchQuestions(),
+          fetchSubmissions(activeUser),
+        ]);
+        setUsers(uList);
+        setQuestions(qList);
+        setSubmissions(sList);
+        setStorageStatus(getFirebaseRuntimeStatus());
+      } catch (err) {
+        handleSessionExpiredIfNeeded(err);
+      }
+    },
+    [currentUser, handleSessionExpiredIfNeeded]
+  );
+
+  const refreshSubmissionsOnly = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const [sList, qList] = await Promise.all([
+        fetchSubmissions(currentUser),
+        fetchQuestions(),
+      ]);
+      setSubmissions(sList);
+      setQuestions(qList);
+      setStorageStatus(getFirebaseRuntimeStatus());
+    } catch (err) {
+      handleSessionExpiredIfNeeded(err);
+    }
+  }, [currentUser, handleSessionExpiredIfNeeded]);
+
+  const enterWorkspaceForUser = useCallback(
+    async (user: UserAccount) => {
+      setCurrentUser(user);
+      if (user.role === "siswa") setStudentTab("soal");
+      else if (user.role === "guru") setTeacherTab("ai_soal");
+      else setAdminTab("dashboard");
+      await loadAllData(user);
+    },
+    [loadAllData]
+  );
 
   useEffect(() => {
     let unsubscribeAuth = () => {};
+    let mounted = true;
+
     const boot = async () => {
       await initFirebaseFromConfig();
-      const saved = getSavedSessionUser();
-      if (saved) setCurrentUser(saved);
-      await loadAllData(saved);
-      setInitializing(false);
+      const roster = await fetchPublicRoster();
+      if (!mounted) return;
+      setUsers(roster);
+      setStorageStatus(getFirebaseRuntimeStatus());
 
-      unsubscribeAuth = subscribeAuthReady(() => {
+      let handledFirstAuth = false;
+      unsubscribeAuth = subscribeAuthReady(async (fbUser) => {
+        if (!mounted) return;
         setStorageStatus(getFirebaseRuntimeStatus());
+        if (fbUser && fbUser.emailVerified && !hasActiveServerSession()) {
+          const restored = await exchangeFirebaseUserForServerSession(fbUser);
+          if (mounted && restored) {
+            await enterWorkspaceForUser(restored);
+          }
+        }
+        if (!handledFirstAuth) {
+          handledFirstAuth = true;
+          if (mounted) setInitializing(false);
+        }
       });
+
+      // Fallback safety in case Firebase auth listener is not active
+      setTimeout(() => {
+        if (mounted && !handledFirstAuth) {
+          handledFirstAuth = true;
+          setInitializing(false);
+        }
+      }, 600);
     };
+
     boot();
-    return () => unsubscribeAuth();
+    return () => {
+      mounted = false;
+      unsubscribeAuth();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const enterWorkspaceForUser = async (user: UserAccount) => {
-    setCurrentUser(user);
-    if (user.role === "siswa") setStudentTab("soal");
-    else if (user.role === "guru") setTeacherTab("ai_soal");
-    else setAdminTab("dashboard");
-    await loadAllData(user);
-  };
+  // Periodic background sync for Guru & Admin so cross-device student submissions appear automatically
+  useEffect(() => {
+    if (!currentUser || (currentUser.role !== "guru" && currentUser.role !== "admin")) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      refreshSubmissionsOnly();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [currentUser, refreshSubmissionsOnly]);
 
   const handleLoginCredentials = async (identifier: string, password: string) => {
     const { user } = await loginWithCredentials(identifier, password);
@@ -99,6 +188,10 @@ export default function App() {
   const handleLogout = async () => {
     await logoutAccount();
     setCurrentUser(null);
+    setSubmissions([]);
+    setQuestions([]);
+    const roster = await fetchPublicRoster();
+    setUsers(roster);
     setStorageStatus(getFirebaseRuntimeStatus());
   };
 
@@ -189,9 +282,16 @@ export default function App() {
         : adminTab;
 
   const handleSelectNavTab = (tabId: string) => {
-    if (currentUser.role === "siswa") setStudentTab(tabId as StudentTab);
-    else if (currentUser.role === "guru") setTeacherTab(tabId as TeacherTab);
-    else setAdminTab(tabId as AdminTab);
+    if (currentUser.role === "siswa") {
+      setStudentTab(tabId as StudentTab);
+      if (tabId === "soal" || tabId === "nilai") refreshSubmissionsOnly();
+    } else if (currentUser.role === "guru") {
+      setTeacherTab(tabId as TeacherTab);
+      if (tabId === "rekap") refreshSubmissionsOnly();
+    } else {
+      setAdminTab(tabId as AdminTab);
+      if (tabId === "rekap" || tabId === "dashboard") refreshSubmissionsOnly();
+    }
   };
 
   const roleLabel =
@@ -200,6 +300,14 @@ export default function App() {
       : currentUser.role === "guru"
         ? "Guru Penguji"
         : "Admin";
+
+  const syncLabel = storageStatus.serverSynced
+    ? storageStatus.mode === "firebase" && storageStatus.googleSignedIn
+      ? "Firebase + Sinkron Server"
+      : "Sinkron Lintas Perangkat Aktif"
+    : storageStatus.mode === "firebase"
+      ? `Firebase (${storageStatus.projectId})`
+      : "Simulasi Lokal";
 
   return (
     <div className="min-h-screen bg-[#F4F8FB] pb-20">
@@ -227,11 +335,7 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1">
               <Database className="w-3.5 h-3.5 text-[#0369A1]" />
-              {storageStatus.mode === "firebase"
-                ? storageStatus.googleSignedIn
-                  ? `Firebase Cloud (${storageStatus.projectId})`
-                  : `Firebase Siap (${storageStatus.projectId})`
-                : "Simulasi Lokal"}
+              {syncLabel}
             </span>
           </div>
 
@@ -300,6 +404,7 @@ export default function App() {
               const next = await saveSubmission(s);
               setSubmissions(next);
             }}
+            onRefreshSubmissions={refreshSubmissionsOnly}
             onFirebaseChanged={() => loadAllData(currentUser)}
             onDownloadSingleFile={handleDownloadSingleFile}
           />
@@ -340,6 +445,7 @@ export default function App() {
               const next = await saveSubmission(s);
               setSubmissions(next);
             }}
+            onRefreshSubmissions={refreshSubmissionsOnly}
             onFirebaseChanged={() => loadAllData(currentUser)}
             onDownloadSingleFile={handleDownloadSingleFile}
           />

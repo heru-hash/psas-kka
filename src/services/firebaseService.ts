@@ -54,10 +54,9 @@ export interface FirestoreErrorInfo {
 
 const STORAGE_KEYS = {
   FIREBASE_CFG: "kka_aphpi_firebase_config_v2",
-  USERS: "kka_aphpi_users_v2",
+  USERS: "kka_aphpi_users_v3",
   QUESTIONS: "kka_aphpi_questions_v3",
   SUBMISSIONS: "kka_aphpi_submissions_v2",
-  SESSION: "kka_aphpi_session_v2",
 };
 
 const ADMIN_EMAIL = "heru@smanike-gresik.sch.id";
@@ -67,6 +66,28 @@ let firebaseAuthInstance: Auth | null = null;
 let firebaseDbInstance: Firestore | null = null;
 let lastConnectionError: string | null = null;
 let firestoreReachable = false;
+
+// In-memory server Bearer token (never persisted to localStorage/sessionStorage)
+let serverAuthToken: string | null = null;
+let serverSyncAvailable = false;
+
+export function getServerAuthHeaders(): Record<string, string> {
+  if (!serverAuthToken) return {};
+  return { Authorization: `Bearer ${serverAuthToken}` };
+}
+
+export function hasActiveServerSession(): boolean {
+  return Boolean(serverAuthToken);
+}
+
+export function clearServerSession(): void {
+  serverAuthToken = null;
+}
+
+function stripPassword(user: UserAccount): UserAccount {
+  const { password: _pw, ...safe } = user;
+  return safe;
+}
 
 function handleFirestoreError(
   error: unknown,
@@ -140,8 +161,23 @@ async function testConnection(db: Firestore): Promise<boolean> {
       console.error("Please check your Firebase configuration.");
       return false;
     }
-    // Any server response (even permission-denied on test/connection) means server is reachable
     return true;
+  }
+}
+
+export async function checkServerSyncHealth(): Promise<boolean> {
+  try {
+    const resp = await fetch("/api/health");
+    if (!resp.ok) {
+      serverSyncAvailable = false;
+      return false;
+    }
+    const data = (await resp.json()) as { ok?: boolean; sharedSync?: boolean };
+    serverSyncAvailable = Boolean(data.ok && data.sharedSync);
+    return serverSyncAvailable;
+  } catch {
+    serverSyncAvailable = false;
+    return false;
   }
 }
 
@@ -150,6 +186,8 @@ export async function initFirebaseFromConfig(cfg?: FirebaseConfig): Promise<{
   mode: "firebase" | "local";
   error?: string;
 }> {
+  await checkServerSyncHealth();
+
   const c = cfg || getStoredFirebaseConfig();
   if (!isFirebaseConfigured(c)) {
     firebaseAppInstance = null;
@@ -208,6 +246,7 @@ export function getFirebaseRuntimeStatus(): {
   projectId: string;
   googleSignedIn: boolean;
   googleEmail: string | null;
+  serverSynced: boolean;
   error: string | null;
 } {
   const cfg = getStoredFirebaseConfig();
@@ -218,6 +257,7 @@ export function getFirebaseRuntimeStatus(): {
       projectId: cfg.projectId,
       googleSignedIn: Boolean(authUser),
       googleEmail: authUser?.email || null,
+      serverSynced: serverSyncAvailable,
       error: lastConnectionError,
     };
   }
@@ -226,6 +266,7 @@ export function getFirebaseRuntimeStatus(): {
     projectId: cfg.projectId || "",
     googleSignedIn: false,
     googleEmail: null,
+    serverSynced: serverSyncAvailable,
     error: lastConnectionError,
   };
 }
@@ -238,7 +279,6 @@ export function subscribeAuthReady(cb: (user: FirebaseAuthUser | null) => void):
   return onAuthStateChanged(firebaseAuthInstance, cb);
 }
 
-// Local Storage Seed Helpers
 function readLocalList<T>(key: string, fallback: T[]): T[] {
   try {
     const raw = localStorage.getItem(key);
@@ -257,28 +297,57 @@ function writeLocalList<T>(key: string, items: T[]): void {
   localStorage.setItem(key, JSON.stringify(items));
 }
 
-export function getSavedSessionUser(): UserAccount | null {
+function canUseCloudFirestore(): boolean {
+  return Boolean(firebaseDbInstance && firebaseAuthInstance?.currentUser?.emailVerified);
+}
+
+// Public Student Roster (pre-login dropdown, no passwords or staff info)
+export async function fetchPublicRoster(): Promise<UserAccount[]> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.SESSION);
-    return raw ? (JSON.parse(raw) as UserAccount) : null;
+    const resp = await fetch("/api/public-roster");
+    if (resp.ok) {
+      const data = (await resp.json()) as { roster?: UserAccount[] };
+      if (Array.isArray(data.roster) && data.roster.length > 0) {
+        serverSyncAvailable = true;
+        return data.roster;
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return DEFAULT_USERS.filter((u) => u.role === "siswa" && u.aktif).map(stripPassword);
+}
+
+// Exchange active Firebase Google user for server Bearer session
+export async function exchangeFirebaseUserForServerSession(
+  fbUser: FirebaseAuthUser,
+  options?: { roleHint?: UserRole; rosterStudentId?: string }
+): Promise<UserAccount | null> {
+  try {
+    const idToken = await fbUser.getIdToken();
+    const resp = await fetch("/api/auth/google-exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        idToken,
+        roleHint: options?.roleHint,
+        rosterStudentId: options?.rosterStudentId,
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { token?: string; user?: UserAccount };
+    if (data.token && data.user) {
+      serverAuthToken = data.token;
+      serverSyncAvailable = true;
+      return data.user;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function saveSessionUser(user: UserAccount | null): void {
-  if (!user) {
-    localStorage.removeItem(STORAGE_KEYS.SESSION);
-  } else {
-    localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(user));
-  }
-}
-
-function canUseCloudFirestore(): boolean {
-  return Boolean(firebaseDbInstance && firebaseAuthInstance?.currentUser?.emailVerified);
-}
-
-// Google Sign-In (Firebase Auth)
+// Google Sign-In (Firebase Auth + Server Sync)
 export async function loginWithGoogle(options?: {
   roleHint?: UserRole;
   rosterStudent?: UserAccount | null;
@@ -294,16 +363,21 @@ export async function loginWithGoogle(options?: {
   const email = (fbUser.email || "").toLowerCase();
   const uid = fbUser.uid;
 
-  let resolvedRole: UserRole = options?.roleHint || "siswa";
-  let resolvedName = fbUser.displayName || email.split("@")[0] || "Pengguna";
-  let resolvedKelas = options?.rosterStudent?.kelas;
-  let resolvedNis = options?.rosterStudent?.nisNip || "-";
+  // Exchange verified Google ID token for shared cross-device server session
+  const serverUser = await exchangeFirebaseUserForServerSession(fbUser, {
+    roleHint: options?.roleHint,
+    rosterStudentId: options?.rosterStudent?.id,
+  });
+
+  let resolvedRole: UserRole = serverUser?.role || options?.roleHint || "siswa";
+  let resolvedName = serverUser?.nama || fbUser.displayName || email.split("@")[0] || "Pengguna";
+  let resolvedKelas = serverUser?.kelas || options?.rosterStudent?.kelas;
+  let resolvedNis = serverUser?.nisNip || options?.rosterStudent?.nisNip || "-";
 
   if (email === ADMIN_EMAIL) {
     resolvedRole = "admin";
     resolvedName = fbUser.displayName || "Heru (Admin SMKN 1 Sidayu)";
   } else {
-    // Check admins / teachers / users collections
     try {
       const adminSnap = await getDoc(doc(firebaseDbInstance, "admins", uid));
       if (adminSnap.exists()) {
@@ -323,7 +397,7 @@ export async function loginWithGoogle(options?: {
         resolvedNis = existingData.nisNip || resolvedNis;
       }
     } catch {
-      // Fallback to local roster match
+      // ignore fallback
     }
   }
 
@@ -333,12 +407,11 @@ export async function loginWithGoogle(options?: {
     resolvedNis = options.rosterStudent.nisNip || "-";
   }
 
-  const account: UserAccount = {
+  const account: UserAccount = serverUser || {
     id: uid,
     uid,
     nama: resolvedName,
     email,
-    password: "",
     role: resolvedRole,
     kelas: resolvedRole === "siswa" ? resolvedKelas || "X APHPi 1" : undefined,
     nisNip: resolvedNis,
@@ -346,10 +419,9 @@ export async function loginWithGoogle(options?: {
     dibuatPada: new Date().toISOString(),
   };
 
-  // Persist profile in Firestore users/{uid} cleanly (note: no password field stored in Firestore)
   const firestorePayload: Record<string, unknown> = {
     id: account.id,
-    uid: account.uid,
+    uid: account.uid || uid,
     nama: account.nama,
     email: account.email,
     role: account.role,
@@ -373,26 +445,18 @@ export async function loginWithGoogle(options?: {
     handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
   }
 
-  // Merge into local list
-  const localUsers = readLocalList<UserAccount>(STORAGE_KEYS.USERS, DEFAULT_USERS);
-  const nextUsers = localUsers.some((u) => u.id === account.id)
-    ? localUsers.map((u) => (u.id === account.id ? account : u))
-    : [account, ...localUsers];
-  writeLocalList(STORAGE_KEYS.USERS, nextUsers);
-
-  saveSessionUser(account);
   return {
     user: account,
-    notice: `Masuk dengan Google (${email}) — Sinkronisasi Cloud Firestore aktif.`,
+    notice: `Masuk dengan Google (${email}) — Sinkronisasi Cloud & Lintas Perangkat aktif.`,
   };
 }
 
-// School User (Username / NIS / Email / Nama) & Password Login
+// School User (Username / NIS / Email / Nama) & Password Login -> Server Verified
 export async function loginWithCredentials(
   identifier: string,
   password: string
 ): Promise<{ user: UserAccount; notice?: string }> {
-  const clean = identifier.trim().toLowerCase();
+  const clean = identifier.trim();
   if (!clean) {
     throw new Error("Masukkan User (Username, NIS, atau Email) terlebih dahulu.");
   }
@@ -400,44 +464,29 @@ export async function loginWithCredentials(
     throw new Error("Masukkan kata sandi terlebih dahulu.");
   }
 
-  const users = readLocalList<UserAccount>(STORAGE_KEYS.USERS, DEFAULT_USERS);
-  const matched = users.find((u) => {
-    const emailLower = u.email.toLowerCase();
-    const usernamePart = emailLower.split("@")[0] || "";
-    const nisLower = (u.nisNip || "").trim().toLowerCase();
-    const namaLower = u.nama.trim().toLowerCase();
-    return (
-      emailLower === clean ||
-      usernamePart === clean ||
-      (nisLower && nisLower !== "-" && nisLower === clean) ||
-      namaLower === clean
-    );
+  const resp = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identifier: clean, password }),
   });
 
-  if (!matched) {
-    throw new Error("User / NIS / Email tidak ditemukan di daftar akun sekolah.");
-  }
-  if (!matched.aktif) {
-    throw new Error("Akun ini sedang dinonaktifkan oleh Admin.");
-  }
-  const expectedPassword = matched.password || "123";
-  if (expectedPassword !== password) {
-    throw new Error("Kata sandi salah. Periksa kembali kata sandi Anda.");
+  const data = (await resp.json()) as {
+    token?: string;
+    user?: UserAccount;
+    message?: string;
+  };
+
+  if (!resp.ok || !data.token || !data.user) {
+    throw new Error(data.message || "User atau kata sandi tidak sesuai.");
   }
 
-  saveSessionUser(matched);
-  return { user: matched };
-}
-
-export async function loginAsRosterStudent(student: UserAccount): Promise<UserAccount> {
-  if (!student.aktif) {
-    throw new Error("Akun siswa sedang dinonaktifkan oleh Admin.");
-  }
-  saveSessionUser(student);
-  return student;
+  serverAuthToken = data.token;
+  serverSyncAvailable = true;
+  return { user: data.user };
 }
 
 export async function logoutAccount(): Promise<void> {
+  serverAuthToken = null;
   if (firebaseAuthInstance?.currentUser) {
     try {
       await signOut(firebaseAuthInstance);
@@ -445,12 +494,46 @@ export async function logoutAccount(): Promise<void> {
       // ignore
     }
   }
-  saveSessionUser(null);
 }
 
-// Users CRUD (collection: users)
+async function apiFetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...getServerAuthHeaders(),
+      ...(init?.headers || {}),
+    },
+  });
+  const data = (await resp.json().catch(() => ({}))) as T & { message?: string; error?: string };
+  if (resp.status === 401) {
+    serverAuthToken = null;
+    throw new Error(data.message || "Sesi login telah berakhir. Silakan masuk kembali.");
+  }
+  if (!resp.ok) {
+    throw new Error(data.message || "Gagal berkomunikasi dengan server rekap.");
+  }
+  return data;
+}
+
+// Users CRUD (Server Primary + Firestore Mirror for Google Admin)
 export async function fetchUsers(): Promise<UserAccount[]> {
-  const local = readLocalList<UserAccount>(STORAGE_KEYS.USERS, DEFAULT_USERS);
+  if (serverAuthToken) {
+    try {
+      const data = await apiFetchJson<{ users: UserAccount[] }>("/api/users");
+      writeLocalList(STORAGE_KEYS.USERS, data.users.map(stripPassword));
+      return data.users;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Sesi login")) {
+        throw err;
+      }
+    }
+  }
+
+  const local = readLocalList<UserAccount>(
+    STORAGE_KEYS.USERS,
+    DEFAULT_USERS.map(stripPassword)
+  );
   if (!canUseCloudFirestore() || !firebaseDbInstance) return local;
 
   const authUser = firebaseAuthInstance!.currentUser!;
@@ -458,19 +541,11 @@ export async function fetchUsers(): Promise<UserAccount[]> {
     if ((authUser.email || "").toLowerCase() === ADMIN_EMAIL) {
       const snap = await getDocs(collection(firebaseDbInstance, "users"));
       if (snap.empty) {
-        // Seed initial school roster to Firestore for admin
-        for (const u of local.slice(0, 10)) {
-          const { password: _pw, ...safeUser } = u;
-          await setDoc(doc(firebaseDbInstance, "users", u.id), safeUser);
-        }
         return local;
       }
-      const cloudList = snap.docs.map((d) => ({
-        ...(d.data() as Omit<UserAccount, "password">),
-        password: "123",
-      }));
+      const cloudList = snap.docs.map((d) => stripPassword(d.data() as UserAccount));
       const mergedMap = new Map<string, UserAccount>();
-      local.forEach((u) => mergedMap.set(u.id, u));
+      local.forEach((u) => mergedMap.set(u.id, stripPassword(u)));
       cloudList.forEach((u) => mergedMap.set(u.id, u));
       const merged = Array.from(mergedMap.values());
       writeLocalList(STORAGE_KEYS.USERS, merged);
@@ -481,14 +556,7 @@ export async function fetchUsers(): Promise<UserAccount[]> {
         where("uid", "==", authUser.uid)
       );
       const snap = await getDocs(q);
-      const ownDocs = snap.docs.map((d) => ({
-        ...(d.data() as Omit<UserAccount, "password">),
-        password: "",
-      }));
-      const mergedMap = new Map<string, UserAccount>();
-      local.forEach((u) => mergedMap.set(u.id, u));
-      ownDocs.forEach((u) => mergedMap.set(u.id, u));
-      return Array.from(mergedMap.values());
+      return snap.docs.map((d) => stripPassword(d.data() as UserAccount));
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, "users");
@@ -496,10 +564,24 @@ export async function fetchUsers(): Promise<UserAccount[]> {
 }
 
 export async function upsertUser(user: UserAccount): Promise<UserAccount[]> {
-  const local = readLocalList<UserAccount>(STORAGE_KEYS.USERS, DEFAULT_USERS);
-  const idx = local.findIndex((u) => u.id === user.id);
-  const updated = idx >= 0 ? local.map((u) => (u.id === user.id ? user : u)) : [user, ...local];
-  writeLocalList(STORAGE_KEYS.USERS, updated);
+  let updated: UserAccount[] = [];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ users: UserAccount[] }>("/api/users", {
+      method: "POST",
+      body: JSON.stringify({ user }),
+    });
+    updated = data.users;
+    writeLocalList(STORAGE_KEYS.USERS, updated.map(stripPassword));
+  } else {
+    const local = readLocalList<UserAccount>(
+      STORAGE_KEYS.USERS,
+      DEFAULT_USERS.map(stripPassword)
+    );
+    const safeUser = stripPassword(user);
+    const idx = local.findIndex((u) => u.id === safeUser.id);
+    updated = idx >= 0 ? local.map((u) => (u.id === safeUser.id ? safeUser : u)) : [safeUser, ...local];
+    writeLocalList(STORAGE_KEYS.USERS, updated);
+  }
 
   if (canUseCloudFirestore() && firebaseDbInstance) {
     const safePayload: Record<string, unknown> = {
@@ -532,9 +614,22 @@ export async function upsertUser(user: UserAccount): Promise<UserAccount[]> {
 }
 
 export async function removeUser(userId: string): Promise<UserAccount[]> {
-  const local = readLocalList<UserAccount>(STORAGE_KEYS.USERS, DEFAULT_USERS);
-  const updated = local.filter((u) => u.id !== userId);
-  writeLocalList(STORAGE_KEYS.USERS, updated);
+  let updated: UserAccount[] = [];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ users: UserAccount[] }>(
+      `/api/users/${encodeURIComponent(userId)}`,
+      { method: "DELETE" }
+    );
+    updated = data.users;
+    writeLocalList(STORAGE_KEYS.USERS, updated.map(stripPassword));
+  } else {
+    const local = readLocalList<UserAccount>(
+      STORAGE_KEYS.USERS,
+      DEFAULT_USERS.map(stripPassword)
+    );
+    updated = local.filter((u) => u.id !== userId);
+    writeLocalList(STORAGE_KEYS.USERS, updated);
+  }
 
   if (canUseCloudFirestore() && firebaseDbInstance) {
     try {
@@ -546,8 +641,20 @@ export async function removeUser(userId: string): Promise<UserAccount[]> {
   return updated;
 }
 
-// Exam Questions CRUD (collection: soal_ujian)
+// Exam Questions CRUD (Server Primary + Firestore Mirror)
 export async function fetchQuestions(): Promise<ExamQuestion[]> {
+  if (serverAuthToken) {
+    try {
+      const data = await apiFetchJson<{ questions: ExamQuestion[] }>("/api/questions");
+      writeLocalList(STORAGE_KEYS.QUESTIONS, data.questions);
+      return data.questions;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Sesi login")) {
+        throw err;
+      }
+    }
+  }
+
   const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
   if (!canUseCloudFirestore() || !firebaseDbInstance) return local;
 
@@ -556,13 +663,6 @@ export async function fetchQuestions(): Promise<ExamQuestion[]> {
     if ((authUser.email || "").toLowerCase() === ADMIN_EMAIL) {
       const snap = await getDocs(collection(firebaseDbInstance, "soal_ujian"));
       if (snap.empty) {
-        for (const q of local) {
-          await setDoc(doc(firebaseDbInstance, "soal_ujian", q.id), {
-            ...q,
-            guruUid: authUser.uid,
-            guruEmail: authUser.email || ADMIN_EMAIL,
-          });
-        }
         return local;
       }
       const list = snap.docs.map((d) => d.data() as ExamQuestion);
@@ -590,19 +690,26 @@ export async function fetchQuestions(): Promise<ExamQuestion[]> {
 }
 
 export async function saveQuestion(question: ExamQuestion): Promise<ExamQuestion[]> {
-  const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
-  let next = local;
-  if (question.aktif) {
-    next = next.map((q) => ({ ...q, aktif: false }));
-  }
   const authUser = firebaseAuthInstance?.currentUser;
   const enriched: ExamQuestion = {
     ...question,
     guruUid: question.guruUid || authUser?.uid,
     guruEmail: question.guruEmail || authUser?.email || ADMIN_EMAIL,
   };
-  const exists = next.some((q) => q.id === enriched.id);
-  next = exists ? next.map((q) => (q.id === enriched.id ? enriched : q)) : [enriched, ...next];
+
+  let next: ExamQuestion[];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ questions: ExamQuestion[] }>("/api/questions", {
+      method: "POST",
+      body: JSON.stringify({ question: enriched }),
+    });
+    next = data.questions;
+  } else {
+    const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
+    next = enriched.aktif ? local.map((q) => ({ ...q, aktif: false })) : local;
+    const exists = next.some((q) => q.id === enriched.id);
+    next = exists ? next.map((q) => (q.id === enriched.id ? enriched : q)) : [enriched, ...next];
+  }
   writeLocalList(STORAGE_KEYS.QUESTIONS, next);
 
   if (canUseCloudFirestore() && firebaseDbInstance) {
@@ -622,8 +729,17 @@ export async function saveQuestion(question: ExamQuestion): Promise<ExamQuestion
 }
 
 export async function activateQuestion(questionId: string): Promise<ExamQuestion[]> {
-  const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
-  const next = local.map((q) => ({ ...q, aktif: q.id === questionId }));
+  let next: ExamQuestion[];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ questions: ExamQuestion[] }>(
+      `/api/questions/${encodeURIComponent(questionId)}/activate`,
+      { method: "POST" }
+    );
+    next = data.questions;
+  } else {
+    const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
+    next = local.map((q) => ({ ...q, aktif: q.id === questionId }));
+  }
   writeLocalList(STORAGE_KEYS.QUESTIONS, next);
 
   if (canUseCloudFirestore() && firebaseDbInstance) {
@@ -644,10 +760,19 @@ export async function activateQuestion(questionId: string): Promise<ExamQuestion
 }
 
 export async function removeQuestion(questionId: string): Promise<ExamQuestion[]> {
-  const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
-  const next = local.filter((q) => q.id !== questionId);
-  if (next.length > 0 && !next.some((q) => q.aktif)) {
-    next[0] = { ...next[0], aktif: true };
+  let next: ExamQuestion[];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ questions: ExamQuestion[] }>(
+      `/api/questions/${encodeURIComponent(questionId)}`,
+      { method: "DELETE" }
+    );
+    next = data.questions;
+  } else {
+    const local = readLocalList<ExamQuestion>(STORAGE_KEYS.QUESTIONS, DEFAULT_QUESTIONS);
+    next = local.filter((q) => q.id !== questionId);
+    if (next.length > 0 && !next.some((q) => q.aktif)) {
+      next[0] = { ...next[0], aktif: true };
+    }
   }
   writeLocalList(STORAGE_KEYS.QUESTIONS, next);
 
@@ -664,10 +789,23 @@ export async function removeQuestion(questionId: string): Promise<ExamQuestion[]
   return next;
 }
 
-// Submissions CRUD (collection: hasil_ujian)
+// Submissions CRUD (Shared Cross-Device Server Store + Firestore Mirror)
 export async function fetchSubmissions(sessionUser?: UserAccount | null): Promise<StudentSubmission[]> {
-  const local = readLocalList<StudentSubmission>(STORAGE_KEYS.SUBMISSIONS, []);
-  if (!canUseCloudFirestore() || !firebaseDbInstance) return local;
+  let serverList: StudentSubmission[] | null = null;
+  if (serverAuthToken) {
+    try {
+      const data = await apiFetchJson<{ submissions: StudentSubmission[] }>("/api/submissions");
+      serverList = data.submissions;
+      writeLocalList(STORAGE_KEYS.SUBMISSIONS, serverList);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Sesi login")) {
+        throw err;
+      }
+    }
+  }
+
+  const baseList = serverList ?? readLocalList<StudentSubmission>(STORAGE_KEYS.SUBMISSIONS, []);
+  if (!canUseCloudFirestore() || !firebaseDbInstance) return baseList;
 
   const authUser = firebaseAuthInstance!.currentUser!;
   try {
@@ -690,8 +828,8 @@ export async function fetchSubmissions(sessionUser?: UserAccount | null): Promis
 
     const cloudList = snap.docs.map((d) => d.data() as StudentSubmission);
     const mergedMap = new Map<string, StudentSubmission>();
-    local.forEach((s) => mergedMap.set(s.id, s));
     cloudList.forEach((s) => mergedMap.set(s.id, s));
+    baseList.forEach((s) => mergedMap.set(s.id, s));
     const merged = Array.from(mergedMap.values()).sort((a, b) =>
       (b.waktuKirim || "").localeCompare(a.waktuKirim || "")
     );
@@ -710,11 +848,20 @@ export async function saveSubmission(submission: StudentSubmission): Promise<Stu
     guruEmail: submission.guruEmail || ADMIN_EMAIL,
   };
 
-  const local = readLocalList<StudentSubmission>(STORAGE_KEYS.SUBMISSIONS, []);
-  const exists = local.some((s) => s.id === enriched.id);
-  const next = exists
-    ? local.map((s) => (s.id === enriched.id ? enriched : s))
-    : [enriched, ...local];
+  let next: StudentSubmission[];
+  if (serverAuthToken) {
+    const data = await apiFetchJson<{ submissions: StudentSubmission[] }>("/api/submissions", {
+      method: "POST",
+      body: JSON.stringify({ submission: enriched }),
+    });
+    next = data.submissions;
+  } else {
+    const local = readLocalList<StudentSubmission>(STORAGE_KEYS.SUBMISSIONS, []);
+    const exists = local.some((s) => s.id === enriched.id);
+    next = exists
+      ? local.map((s) => (s.id === enriched.id ? enriched : s))
+      : [enriched, ...local];
+  }
   writeLocalList(STORAGE_KEYS.SUBMISSIONS, next);
 
   if (canUseCloudFirestore() && firebaseDbInstance) {
