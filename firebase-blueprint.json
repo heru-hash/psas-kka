@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Verified administrator record for RBAC lookup",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "nama", "createdAt"]
+    },
+    "TeacherRecord": {
+      "title": "TeacherRecord",
+      "description": "Verified teacher record for RBAC lookup",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "nama", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "School user profile and roster account for Admin, Guru, and Siswa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "guru", "siswa"] },
+        "kelas": { "type": "string", "maxLength": 40 },
+        "nisNip": { "type": "string", "maxLength": 60 },
+        "aktif": { "type": "boolean" },
+        "dibuatPada": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nama", "email", "role", "aktif", "dibuatPada"]
+    },
+    "ExamQuestion": {
+      "title": "ExamQuestion",
+      "description": "Structured KKA APHPI practical exam case and grading rubric",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judulKasus": { "type": "string", "minLength": 5, "maxLength": 240 },
+        "kategori": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "deskripsiMasalah": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "kondisiAwal": { "type": "array" },
+        "targetFlowchart": { "type": "object" },
+        "fokusLiterasiDigital": { "type": "object" },
+        "kataKunciPenilaian": { "type": "object" },
+        "sumberMateri": { "type": "string", "maxLength": 2000 },
+        "dibuatOleh": { "type": "string", "maxLength": 120 },
+        "guruUid": { "type": "string", "maxLength": 128 },
+        "guruEmail": { "type": "string", "maxLength": 160 },
+        "dibuatPada": { "type": "string", "format": "date-time" },
+        "aktif": { "type": "boolean" },
+        "generatorMode": { "type": "string", "enum": ["gemini", "bawaan", "manual"] }
+      },
+      "required": ["id", "judulKasus", "kategori", "deskripsiMasalah", "aktif", "dibuatPada", "generatorMode"]
+    },
+    "StudentSubmission": {
+      "title": "StudentSubmission",
+      "description": "Student BK, Literasi Digital, and Flowchart submission with automated score and interpretation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judulKasus": { "type": "string", "maxLength": 240 },
+        "siswaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "siswaUid": { "type": "string", "maxLength": 128 },
+        "siswaNama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "siswaKelas": { "type": "string", "maxLength": 40 },
+        "siswaNis": { "type": "string", "maxLength": 60 },
+        "guruEmail": { "type": "string", "maxLength": 160 },
+        "jawaban": { "type": "object" },
+        "flowchart": { "type": "object" },
+        "nilaiOtomatis": { "type": "number" },
+        "nilaiAkhir": { "type": "number" },
+        "komponenNilai": { "type": "array" },
+        "interpretasi": { "type": "object" },
+        "catatanGuru": { "type": "string", "maxLength": 1500 },
+        "ditinjauOleh": { "type": "string", "maxLength": 120 },
+        "waktuKirim": { "type": "string", "format": "date-time" },
+        "waktuTinjau": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "questionId", "judulKasus", "siswaId", "siswaUid", "siswaNama", "nilaiOtomatis", "nilaiAkhir", "waktuKirim"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Registry of verified admin accounts"
+    },
+    "/teachers/{uid}": {
+      "schema": { "$ref": "#/entities/TeacherRecord" },
+      "description": "Registry of verified teacher accounts"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User profiles and class roster accounts"
+    },
+    "/soal_ujian/{questionId}": {
+      "schema": { "$ref": "#/entities/ExamQuestion" },
+      "description": "APHPI practical exam cases and rubrics"
+    },
+    "/hasil_ujian/{submissionId}": {
+      "schema": { "$ref": "#/entities/StudentSubmission" },
+      "description": "Student submissions, flowcharts, auto-scores, and interpretations"
+    }
+  }
+}

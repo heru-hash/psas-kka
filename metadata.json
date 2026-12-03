@@ -1,0 +1,6 @@
+{
+  "name": "Ujian Praktik KKA APHPI",
+  "description": "Aplikasi web ujian praktik KKA (Berpikir Komputasional dan Literasi Digital) untuk SMK Agribisnis Pengolahan Hasil Perikanan dengan kanvas flowchart digital, AI generator soal, dan auto-penilaian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

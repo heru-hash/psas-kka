@@ -1,0 +1,199 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'heru@smanike-gresik.sch.id';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTeacher() {
+      return isAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid))
+      );
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'nama', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'nama', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['id', 'nama', 'email', 'role', 'aktif', 'dibuatPada'])
+        && data.keys().hasOnly(['id', 'uid', 'nama', 'email', 'role', 'kelas', 'nisNip', 'aktif', 'dibuatPada'])
+        && isValidId(data.id)
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128))
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role in ['admin', 'guru', 'siswa']
+        && (!('kelas' in data) || (data.kelas is string && data.kelas.size() <= 40))
+        && (!('nisNip' in data) || (data.nisNip is string && data.nisNip.size() <= 60))
+        && data.aktif is bool
+        && data.dibuatPada is string && data.dibuatPada.size() <= 40;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['id', 'judulKasus', 'kategori', 'deskripsiMasalah', 'aktif', 'dibuatPada', 'generatorMode'])
+        && data.keys().hasOnly([
+          'id', 'judulKasus', 'kategori', 'deskripsiMasalah', 'kondisiAwal',
+          'targetFlowchart', 'fokusLiterasiDigital', 'kataKunciPenilaian',
+          'sumberMateri', 'dibuatOleh', 'guruUid', 'guruEmail', 'dibuatPada', 'aktif', 'generatorMode'
+        ])
+        && isValidId(data.id)
+        && data.judulKasus is string && data.judulKasus.size() >= 5 && data.judulKasus.size() <= 240
+        && data.kategori is string && data.kategori.size() >= 3 && data.kategori.size() <= 120
+        && data.deskripsiMasalah is string && data.deskripsiMasalah.size() >= 10 && data.deskripsiMasalah.size() <= 4000
+        && (!('kondisiAwal' in data) || (data.kondisiAwal is list && data.kondisiAwal.size() <= 20))
+        && (!('targetFlowchart' in data) || data.targetFlowchart is map)
+        && (!('fokusLiterasiDigital' in data) || data.fokusLiterasiDigital is map)
+        && (!('kataKunciPenilaian' in data) || data.kataKunciPenilaian is map)
+        && (!('sumberMateri' in data) || (data.sumberMateri is string && data.sumberMateri.size() <= 2000))
+        && (!('dibuatOleh' in data) || (data.dibuatOleh is string && data.dibuatOleh.size() <= 120))
+        && (!('guruUid' in data) || (data.guruUid is string && data.guruUid.size() <= 128))
+        && (!('guruEmail' in data) || (data.guruEmail is string && data.guruEmail.size() <= 160))
+        && data.aktif is bool
+        && data.dibuatPada is string && data.dibuatPada.size() <= 40
+        && data.generatorMode in ['gemini', 'bawaan', 'manual'];
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['id', 'questionId', 'judulKasus', 'siswaId', 'siswaUid', 'siswaNama', 'nilaiOtomatis', 'nilaiAkhir', 'waktuKirim'])
+        && data.keys().hasOnly([
+          'id', 'questionId', 'judulKasus', 'siswaId', 'siswaUid', 'siswaNama',
+          'siswaEmail', 'siswaKelas', 'siswaNis', 'guruEmail', 'jawaban', 'flowchart',
+          'nilaiOtomatis', 'nilaiAkhir', 'komponenNilai', 'interpretasi',
+          'catatanGuru', 'ditinjauOleh', 'waktuKirim', 'waktuTinjau'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.questionId)
+        && data.judulKasus is string && data.judulKasus.size() <= 240
+        && isValidId(data.siswaId)
+        && data.siswaUid is string && data.siswaUid.size() >= 1 && data.siswaUid.size() <= 128
+        && data.siswaNama is string && data.siswaNama.size() >= 2 && data.siswaNama.size() <= 120
+        && (!('siswaEmail' in data) || (data.siswaEmail is string && data.siswaEmail.size() <= 160))
+        && (!('siswaKelas' in data) || (data.siswaKelas is string && data.siswaKelas.size() <= 40))
+        && (!('siswaNis' in data) || (data.siswaNis is string && data.siswaNis.size() <= 60))
+        && (!('guruEmail' in data) || (data.guruEmail is string && data.guruEmail.size() <= 160))
+        && (!('jawaban' in data) || data.jawaban is map)
+        && (!('flowchart' in data) || data.flowchart is map)
+        && data.nilaiOtomatis is number && data.nilaiOtomatis >= 0 && data.nilaiOtomatis <= 100
+        && data.nilaiAkhir is number && data.nilaiAkhir >= 0 && data.nilaiAkhir <= 100
+        && (!('komponenNilai' in data) || (data.komponenNilai is list && data.komponenNilai.size() <= 10))
+        && (!('interpretasi' in data) || data.interpretasi is map)
+        && (!('catatanGuru' in data) || (data.catatanGuru is string && data.catatanGuru.size() <= 1500))
+        && (!('ditinjauOleh' in data) || (data.ditinjauOleh is string && data.ditinjauOleh.size() <= 120))
+        && data.waktuKirim is string && data.waktuKirim.size() <= 40
+        && (!('waktuTinjau' in data) || (data.waktuTinjau is string && data.waktuTinjau.size() <= 40));
+    }
+
+    match /admins/{uid} {
+      allow get: if isAdmin() || (isVerified() && uid == request.auth.uid);
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminRecord(incoming());
+      allow delete: if isBootstrappedAdmin() && isValidId(uid);
+    }
+
+    match /teachers/{uid} {
+      allow get: if isAdmin() || (isVerified() && uid == request.auth.uid);
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminRecord(incoming());
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /users/{userId} {
+      allow get: if isAdmin() || (isVerified() && (userId == request.auth.uid || existing().uid == request.auth.uid || existing().email == request.auth.token.email));
+      allow list: if isBootstrappedAdmin() || (isVerified() && (resource.data.uid == request.auth.uid || resource.data.email == request.auth.token.email));
+      allow create: if isVerified() && isValidId(userId) && isValidUserAccount(incoming()) && (
+        isAdmin() || (
+          incoming().role == 'siswa' &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email
+        )
+      );
+      allow update: if isVerified() && isValidId(userId) && isValidUserAccount(incoming()) && (
+        isAdmin() || (
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().aktif == existing().aktif &&
+          incoming().dibuatPada == existing().dibuatPada &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kelas', 'nisNip'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /soal_ujian/{questionId} {
+      allow get: if isVerified() && isValidId(questionId) && (existing().aktif == true || isTeacher());
+      allow list: if isBootstrappedAdmin() || (isVerified() && (resource.data.aktif == true || resource.data.guruUid == request.auth.uid || resource.data.guruEmail == request.auth.token.email));
+      allow create: if isTeacher() && isValidId(questionId) && isValidQuestion(incoming());
+      allow update: if isTeacher() && isValidId(questionId) && isValidQuestion(incoming()) && incoming().dibuatPada == existing().dibuatPada;
+      allow delete: if isTeacher() && isValidId(questionId);
+    }
+
+    match /hasil_ujian/{submissionId} {
+      allow get: if isValidId(submissionId) && (isTeacher() || (isVerified() && existing().siswaUid == request.auth.uid));
+      allow list: if isBootstrappedAdmin() || (isVerified() && (resource.data.siswaUid == request.auth.uid || resource.data.guruEmail == request.auth.token.email));
+      allow create: if isVerified() && isValidId(submissionId) && isValidSubmission(incoming()) && (
+        isTeacher() || (
+          incoming().siswaUid == request.auth.uid &&
+          incoming().nilaiAkhir == incoming().nilaiOtomatis &&
+          !('ditinjauOleh' in incoming()) &&
+          !('catatanGuru' in incoming())
+        )
+      );
+      allow update: if isVerified() && isValidId(submissionId) && isValidSubmission(incoming()) && (
+        (
+          isTeacher() &&
+          incoming().siswaUid == existing().siswaUid &&
+          incoming().questionId == existing().questionId &&
+          incoming().waktuKirim == existing().waktuKirim &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['nilaiAkhir', 'catatanGuru', 'ditinjauOleh', 'waktuTinjau'])
+        ) || (
+          existing().siswaUid == request.auth.uid &&
+          !('ditinjauOleh' in existing()) &&
+          incoming().siswaUid == existing().siswaUid &&
+          incoming().questionId == existing().questionId &&
+          incoming().nilaiAkhir == incoming().nilaiOtomatis &&
+          !('ditinjauOleh' in incoming()) &&
+          !('catatanGuru' in incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['jawaban', 'flowchart', 'nilaiOtomatis', 'nilaiAkhir', 'komponenNilai', 'interpretasi', 'waktuKirim'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+  }
+}

@@ -1,0 +1,357 @@
+import React, { useEffect, useState } from "react";
+import { Database, Download, LogOut, X } from "lucide-react";
+import { AdminTab, AdminWorkspace } from "./components/AdminWorkspace";
+import { BottomNav } from "./components/BottomNav";
+import { FirebaseConfigPanel } from "./components/FirebaseConfigPanel";
+import { LoginView } from "./components/LoginView";
+import { StudentTab, StudentWorkspace } from "./components/StudentWorkspace";
+import { TeacherTab, TeacherWorkspace } from "./components/TeacherWorkspace";
+import { SCHOOL_INFO } from "./data/defaultData";
+import {
+  activateQuestion,
+  fetchQuestions,
+  fetchSubmissions,
+  fetchUsers,
+  getFirebaseRuntimeStatus,
+  getSavedSessionUser,
+  initFirebaseFromConfig,
+  loginWithCredentials,
+  loginWithGoogle,
+  logoutAccount,
+  removeQuestion,
+  removeUser,
+  saveQuestion,
+  saveSubmission,
+  subscribeAuthReady,
+  upsertUser,
+} from "./services/firebaseService";
+import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./types";
+import { buildStandaloneSingleFileHtml } from "./utils/singleFileExporter";
+
+export default function App() {
+  const [initializing, setInitializing] = useState(true);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [questions, setQuestions] = useState<ExamQuestion[]>([]);
+  const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
+  const [storageStatus, setStorageStatus] = useState<{
+    mode: "firebase" | "local";
+    projectId: string;
+    googleSignedIn: boolean;
+    googleEmail: string | null;
+    error: string | null;
+  }>({ mode: "local", projectId: "", googleSignedIn: false, googleEmail: null, error: null });
+
+  const [studentTab, setStudentTab] = useState<StudentTab>("soal");
+  const [teacherTab, setTeacherTab] = useState<TeacherTab>("ai_soal");
+  const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
+  const [showFirebaseModal, setShowFirebaseModal] = useState(false);
+
+  const loadAllData = async (sessionUser?: UserAccount | null) => {
+    const activeUser = sessionUser === undefined ? currentUser : sessionUser;
+    const [uList, qList, sList] = await Promise.all([
+      fetchUsers(),
+      fetchQuestions(),
+      fetchSubmissions(activeUser),
+    ]);
+    setUsers(uList);
+    setQuestions(qList);
+    setSubmissions(sList);
+    setStorageStatus(getFirebaseRuntimeStatus());
+  };
+
+  useEffect(() => {
+    let unsubscribeAuth = () => {};
+    const boot = async () => {
+      await initFirebaseFromConfig();
+      const saved = getSavedSessionUser();
+      if (saved) setCurrentUser(saved);
+      await loadAllData(saved);
+      setInitializing(false);
+
+      unsubscribeAuth = subscribeAuthReady(() => {
+        setStorageStatus(getFirebaseRuntimeStatus());
+      });
+    };
+    boot();
+    return () => unsubscribeAuth();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const enterWorkspaceForUser = async (user: UserAccount) => {
+    setCurrentUser(user);
+    if (user.role === "siswa") setStudentTab("soal");
+    else if (user.role === "guru") setTeacherTab("ai_soal");
+    else setAdminTab("dashboard");
+    await loadAllData(user);
+  };
+
+  const handleLoginCredentials = async (identifier: string, password: string) => {
+    const { user } = await loginWithCredentials(identifier, password);
+    await enterWorkspaceForUser(user);
+  };
+
+  const handleLoginGoogle = async (roleHint: UserRole, rosterStudent?: UserAccount | null) => {
+    const { user } = await loginWithGoogle({ roleHint, rosterStudent });
+    await enterWorkspaceForUser(user);
+  };
+
+  const handleLogout = async () => {
+    await logoutAccount();
+    setCurrentUser(null);
+    setStorageStatus(getFirebaseRuntimeStatus());
+  };
+
+  const handleDownloadSingleFile = async () => {
+    let logoDataUrl: string | undefined;
+    try {
+      const res = await fetch(SCHOOL_INFO.logoUrl);
+      if (res.ok) {
+        const blob = await res.blob();
+        logoDataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.readAsDataURL(blob);
+        });
+      }
+    } catch {
+      // fallback to relative URL
+    }
+    const html = buildStandaloneSingleFileHtml(users, questions, submissions, logoDataUrl);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "ujian-praktik-kka-aphpi-smkn1sidayu.html";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (initializing) {
+    return (
+      <div className="min-h-screen bg-[#F4F8FB] flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <img
+            src={SCHOOL_INFO.logoUrl}
+            alt={`Logo ${SCHOOL_INFO.nama}`}
+            className="w-16 h-16 object-contain mx-auto animate-pulse"
+          />
+          <p className="text-sm font-semibold text-[#0F2337]">
+            Memuat Ruang Ujian KKA APHPI · {SCHOOL_INFO.nama}...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <LoginView
+          users={users}
+          onLoginCredentials={handleLoginCredentials}
+          onLoginGoogle={handleLoginGoogle}
+          storageMode={storageStatus.mode}
+          projectId={storageStatus.projectId}
+          onOpenQuickFirebaseModal={() => setShowFirebaseModal(true)}
+        />
+
+        {showFirebaseModal && (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="max-w-2xl w-full relative">
+              <button
+                type="button"
+                onClick={() => setShowFirebaseModal(false)}
+                className="absolute right-4 top-4 z-10 min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
+                aria-label="Tutup pengaturan Firebase"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <FirebaseConfigPanel
+                mode={storageStatus.mode}
+                googleSignedIn={storageStatus.googleSignedIn}
+                googleEmail={storageStatus.googleEmail}
+                onStatusChanged={() => loadAllData(null)}
+              />
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const activeQuestion = questions.find((q) => q.aktif) || questions[0] || null;
+  const activeNavTab =
+    currentUser.role === "siswa"
+      ? studentTab
+      : currentUser.role === "guru"
+        ? teacherTab
+        : adminTab;
+
+  const handleSelectNavTab = (tabId: string) => {
+    if (currentUser.role === "siswa") setStudentTab(tabId as StudentTab);
+    else if (currentUser.role === "guru") setTeacherTab(tabId as TeacherTab);
+    else setAdminTab(tabId as AdminTab);
+  };
+
+  const roleLabel =
+    currentUser.role === "siswa"
+      ? currentUser.kelas || "Siswa"
+      : currentUser.role === "guru"
+        ? "Guru Penguji"
+        : "Admin";
+
+  return (
+    <div className="min-h-screen bg-[#F4F8FB] pb-20">
+      {/* Compact 3-zone Sticky Top App Bar (48px) */}
+      <header className="no-print sticky top-0 z-30 h-12 bg-white/95 backdrop-blur-md border-b border-[#DCE7F0]">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img
+              src={SCHOOL_INFO.logoUrl}
+              alt={`Logo ${SCHOOL_INFO.nama}`}
+              className="w-7 h-7 object-contain"
+            />
+            <span className="text-sm font-bold tracking-tight text-[#0F2337] whitespace-nowrap">
+              KKA · APHPI
+            </span>
+            <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
+              {SCHOOL_INFO.nama}
+            </span>
+          </div>
+
+          <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 truncate">
+            <span className="font-semibold text-[#0F2337]">{currentUser.nama}</span>
+            <span aria-hidden="true">·</span>
+            <span>{roleLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <Database className="w-3.5 h-3.5 text-[#0369A1]" />
+              {storageStatus.mode === "firebase"
+                ? storageStatus.googleSignedIn
+                  ? `Firebase Cloud (${storageStatus.projectId})`
+                  : `Firebase Siap (${storageStatus.projectId})`
+                : "Simulasi Lokal"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadSingleFile}
+              className="hidden sm:inline-flex min-h-[36px] px-3 py-1.5 rounded-lg bg-[#F4F8FB] hover:bg-sky-50 text-[#0F2337] border border-[#DCE7F0] text-xs font-semibold items-center gap-1.5 whitespace-nowrap"
+              title="Unduh aplikasi versi satu file HTML"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0369A1]" />
+              HTML 1-File
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-6">
+        {currentUser.role === "siswa" && (
+          <StudentWorkspace
+            user={currentUser}
+            activeTab={studentTab}
+            onChangeTab={setStudentTab}
+            activeQuestion={activeQuestion}
+            mySubmissions={submissions.filter((s) => s.siswaId === currentUser.id)}
+            onSubmitExam={async (sub) => {
+              const next = await saveSubmission(sub);
+              setSubmissions(next);
+            }}
+            onDownloadSingleFile={handleDownloadSingleFile}
+          />
+        )}
+
+        {currentUser.role === "guru" && (
+          <TeacherWorkspace
+            user={currentUser}
+            activeTab={teacherTab}
+            users={users}
+            questions={questions}
+            submissions={submissions}
+            storageMode={storageStatus.mode}
+            googleSignedIn={storageStatus.googleSignedIn}
+            googleEmail={storageStatus.googleEmail}
+            onSaveQuestion={async (q) => {
+              const next = await saveQuestion(q);
+              setQuestions(next);
+            }}
+            onActivateQuestion={async (id) => {
+              const next = await activateQuestion(id);
+              setQuestions(next);
+            }}
+            onDeleteQuestion={async (id) => {
+              const next = await removeQuestion(id);
+              setQuestions(next);
+            }}
+            onUpdateSubmission={async (s) => {
+              const next = await saveSubmission(s);
+              setSubmissions(next);
+            }}
+            onFirebaseChanged={() => loadAllData(currentUser)}
+            onDownloadSingleFile={handleDownloadSingleFile}
+          />
+        )}
+
+        {currentUser.role === "admin" && (
+          <AdminWorkspace
+            user={currentUser}
+            activeTab={adminTab}
+            users={users}
+            questions={questions}
+            submissions={submissions}
+            storageMode={storageStatus.mode}
+            projectId={storageStatus.projectId}
+            googleSignedIn={storageStatus.googleSignedIn}
+            googleEmail={storageStatus.googleEmail}
+            onUpsertUser={async (u) => {
+              const next = await upsertUser(u);
+              setUsers(next);
+            }}
+            onDeleteUser={async (id) => {
+              const next = await removeUser(id);
+              setUsers(next);
+            }}
+            onSaveQuestion={async (q) => {
+              const next = await saveQuestion(q);
+              setQuestions(next);
+            }}
+            onActivateQuestion={async (id) => {
+              const next = await activateQuestion(id);
+              setQuestions(next);
+            }}
+            onDeleteQuestion={async (id) => {
+              const next = await removeQuestion(id);
+              setQuestions(next);
+            }}
+            onUpdateSubmission={async (s) => {
+              const next = await saveSubmission(s);
+              setSubmissions(next);
+            }}
+            onFirebaseChanged={() => loadAllData(currentUser)}
+            onDownloadSingleFile={handleDownloadSingleFile}
+          />
+        )}
+      </main>
+
+      {/* Role-Adaptive Android-Style Bottom Navigation Bar */}
+      <BottomNav
+        role={currentUser.role}
+        activeTab={activeNavTab}
+        onSelectTab={handleSelectNavTab}
+      />
+    </div>
+  );
+}
