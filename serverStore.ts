@@ -2,6 +2,18 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { FirebaseApp, getApps, initializeApp } from "firebase/app";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  Firestore,
+  getDoc,
+  getDocs,
+  getFirestore,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore/lite";
 import { DEFAULT_QUESTIONS, DEFAULT_USERS } from "./src/data/defaultData";
 import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./src/types";
 
@@ -25,15 +37,136 @@ const FIREBASE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
 const ADMIN_GOOGLE_EMAIL = "heru@smanike-gresik.sch.id";
 
-function getFirebaseProjectId(): string {
+interface AppletFirebaseConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+}
+
+function readAppletFirebaseConfig(): AppletFirebaseConfig {
   try {
     const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
     const raw = fs.readFileSync(cfgPath, "utf8");
-    const parsed = JSON.parse(raw);
-    return typeof parsed.projectId === "string" ? parsed.projectId : "";
+    return JSON.parse(raw) as AppletFirebaseConfig;
   } catch {
-    return "";
+    return {};
   }
+}
+
+function getFirebaseProjectId(): string {
+  return readAppletFirebaseConfig().projectId || "";
+}
+
+let serverFirebaseApp: FirebaseApp | null = null;
+let serverFirestore: Firestore | null = null;
+
+function getServerFirestore(): Firestore | null {
+  if (serverFirestore) return serverFirestore;
+  const cfg = readAppletFirebaseConfig();
+  if (!cfg.apiKey || !cfg.projectId || !cfg.appId) return null;
+  try {
+    const existing = getApps().find((a) => a.name === "server-sync");
+    serverFirebaseApp = existing || initializeApp(cfg, "server-sync");
+    serverFirestore = cfg.firestoreDatabaseId
+      ? getFirestore(serverFirebaseApp, cfg.firestoreDatabaseId)
+      : getFirestore(serverFirebaseApp);
+    return serverFirestore;
+  } catch (err) {
+    console.error("Failed to initialize server Firestore lite:", err);
+    return null;
+  }
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function clampStr(val: unknown, maxLen: number, fallback = ""): string {
+  const s = typeof val === "string" ? val : fallback;
+  return s.slice(0, maxLen);
+}
+
+function toFirestoreQuestionPayload(q: ExamQuestion): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: clampStr(q.id, 128),
+    judulKasus: clampStr(q.judulKasus, 240, "Kasus APHPI"),
+    kategori: clampStr(q.kategori, 120, "Umum APHPI"),
+    deskripsiMasalah: clampStr(q.deskripsiMasalah, 4000, "Analisis kasus pengolahan hasil perikanan."),
+    kondisiAwal: Array.isArray(q.kondisiAwal) ? q.kondisiAwal.slice(0, 20) : [],
+    targetFlowchart: stripUndefinedDeep(q.targetFlowchart || {}),
+    fokusLiterasiDigital: stripUndefinedDeep(q.fokusLiterasiDigital || {}),
+    kataKunciPenilaian: stripUndefinedDeep(q.kataKunciPenilaian || {}),
+    dibuatPada: clampStr(q.dibuatPada, 40, new Date().toISOString()),
+    aktif: Boolean(q.aktif),
+    generatorMode:
+      q.generatorMode === "gemini" || q.generatorMode === "bawaan" || q.generatorMode === "manual"
+        ? q.generatorMode
+        : "manual",
+  };
+  if (q.sumberMateri) payload.sumberMateri = clampStr(q.sumberMateri, 2000);
+  if (q.dibuatOleh) payload.dibuatOleh = clampStr(q.dibuatOleh, 120);
+  if (q.guruUid) payload.guruUid = clampStr(q.guruUid, 128);
+  if (q.guruEmail) payload.guruEmail = clampStr(q.guruEmail, 160);
+  return payload;
+}
+
+function toFirestoreSubmissionPayload(s: StudentSubmission): Record<string, unknown> {
+  // Omit siswaEmail to keep student PII out of hasil_ujian in Cloud Firestore
+  const payload: Record<string, unknown> = {
+    id: clampStr(s.id, 128),
+    questionId: clampStr(s.questionId, 128),
+    judulKasus: clampStr(s.judulKasus, 240),
+    siswaId: clampStr(s.siswaId, 128),
+    siswaUid: clampStr(s.siswaUid || s.siswaId, 128),
+    siswaNama: clampStr(s.siswaNama, 120, "Siswa"),
+    siswaKelas: clampStr(s.siswaKelas, 40, "X APHPi 1"),
+    siswaNis: clampStr(s.siswaNis, 60, "-"),
+    jawaban: stripUndefinedDeep(s.jawaban || {}),
+    flowchart: stripUndefinedDeep(s.flowchart || { nodes: [], edges: [] }),
+    nilaiOtomatis: Math.max(0, Math.min(100, Number(s.nilaiOtomatis) || 0)),
+    nilaiAkhir: Math.max(0, Math.min(100, Number(s.nilaiAkhir) || 0)),
+    komponenNilai: Array.isArray(s.komponenNilai) ? stripUndefinedDeep(s.komponenNilai.slice(0, 10)) : [],
+    interpretasi: stripUndefinedDeep(s.interpretasi || {}),
+    waktuKirim: clampStr(s.waktuKirim, 40, new Date().toISOString()),
+  };
+  if (s.guruEmail) payload.guruEmail = clampStr(s.guruEmail, 160);
+  if (typeof s.catatanGuru === "string") payload.catatanGuru = clampStr(s.catatanGuru, 1500);
+  if (typeof s.ditinjauOleh === "string" && s.ditinjauOleh.trim()) {
+    payload.ditinjauOleh = clampStr(s.ditinjauOleh, 120);
+  }
+  if (typeof s.waktuTinjau === "string" && s.waktuTinjau.trim()) {
+    payload.waktuTinjau = clampStr(s.waktuTinjau, 40);
+  }
+  return payload;
+}
+
+function toFirestoreRosterPayload(u: StoredUser): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: clampStr(u.id, 128),
+    nama: clampStr(u.nama, 120),
+    role: u.role,
+    aktif: Boolean(u.aktif),
+    dibuatPada: clampStr(u.dibuatPada, 40, new Date().toISOString()),
+  };
+  if (u.kelas) payload.kelas = clampStr(u.kelas, 40);
+  if (u.nisNip) payload.nisNip = clampStr(u.nisNip, 60);
+  return payload;
 }
 
 export interface StoredUser extends Omit<UserAccount, "password"> {
@@ -136,6 +269,60 @@ function persistStore(store: StoreData): void {
   fs.renameSync(TMP_STORE_FILE, STORE_FILE);
 }
 
+async function syncRosterFromCloud(store: StoreData): Promise<void> {
+  const db = getServerFirestore();
+  if (!db) return;
+  try {
+    const snap = await getDocs(collection(db, "school_roster"));
+    if (snap.empty) return;
+    const defaultPw = DEFAULT_USERS[0]?.password || "123";
+    let changed = false;
+    for (const d of snap.docs) {
+      const r = d.data() as Partial<StoredUser>;
+      if (!r.id || !r.nama || !r.role) continue;
+      const idx = store.users.findIndex((u) => u.id === r.id);
+      if (idx >= 0) {
+        const cur = store.users[idx];
+        if (
+          cur.nama !== r.nama ||
+          cur.role !== r.role ||
+          cur.kelas !== r.kelas ||
+          cur.nisNip !== r.nisNip ||
+          cur.aktif !== Boolean(r.aktif)
+        ) {
+          store.users[idx] = {
+            ...cur,
+            nama: r.nama,
+            role: r.role,
+            kelas: r.kelas,
+            nisNip: r.nisNip,
+            aktif: Boolean(r.aktif),
+          };
+          changed = true;
+        }
+      } else {
+        const slug = r.nama.toLowerCase().replace(/[^a-z0-9]+/g, ".").slice(0, 24) || r.id;
+        store.users.unshift({
+          id: r.id,
+          nama: r.nama,
+          email: `${slug}@aphpi.sch.id`,
+          role: r.role,
+          kelas: r.kelas,
+          nisNip: r.nisNip || "-",
+          aktif: Boolean(r.aktif),
+          dibuatPada: r.dibuatPada || new Date().toISOString(),
+          passwordHash: hashPassword(defaultPw),
+          hasCustomPassword: false,
+        });
+        changed = true;
+      }
+    }
+    if (changed) persistStore(store);
+  } catch (err) {
+    console.error("Cloud roster sync warning:", err);
+  }
+}
+
 export function signSessionToken(user: StoredUser): string {
   const payload: SessionTokenPayload = {
     sub: user.id,
@@ -181,10 +368,10 @@ export function verifySessionToken(token: string): StoredUser | null {
   }
 }
 
-export function authenticateCredentials(
+export async function authenticateCredentials(
   identifier: string,
   password: string
-): { token: string; user: UserAccount } | { error: string; status: number } {
+): Promise<{ token: string; user: UserAccount } | { error: string; status: number }> {
   const clean = identifier.trim().toLowerCase();
   if (!clean) {
     return { error: "Masukkan User (Username, NIS, atau Email) terlebih dahulu.", status: 400 };
@@ -194,6 +381,8 @@ export function authenticateCredentials(
   }
 
   const store = ensureStoreLoaded();
+  await syncRosterFromCloud(store);
+
   const matched = store.users.find((u) => {
     const emailLower = u.email.toLowerCase();
     const usernamePart = emailLower.split("@")[0] || "";
@@ -324,6 +513,8 @@ export async function exchangeGoogleSession(params: {
   }
 
   const store = ensureStoreLoaded();
+  await syncRosterFromCloud(store);
+
   const existingIdx = store.users.findIndex(
     (u) => u.uid === verified.uid || u.email.toLowerCase() === verified.email
   );
@@ -402,10 +593,11 @@ export async function exchangeGoogleSession(params: {
   };
 }
 
-export function getPublicRoster(): Array<
-  Pick<UserAccount, "id" | "nama" | "role" | "kelas" | "nisNip" | "aktif" | "dibuatPada" | "email">
+export async function getPublicRoster(): Promise<
+  Array<Pick<UserAccount, "id" | "nama" | "role" | "kelas" | "nisNip" | "aktif" | "dibuatPada" | "email">>
 > {
   const store = ensureStoreLoaded();
+  await syncRosterFromCloud(store);
   return store.users
     .filter((u) => u.role === "siswa" && u.aktif)
     .map((u) => ({
@@ -420,15 +612,16 @@ export function getPublicRoster(): Array<
     }));
 }
 
-export function listUsersForCaller(caller: StoredUser): UserAccount[] {
+export async function listUsersForCaller(caller: StoredUser): Promise<UserAccount[]> {
   const store = ensureStoreLoaded();
+  await syncRosterFromCloud(store);
   if (caller.role === "admin" || caller.role === "guru") {
     return store.users.map(sanitizeUser);
   }
   return [sanitizeUser(caller)];
 }
 
-export function upsertUserByAdmin(input: UserAccount): UserAccount[] {
+export async function upsertUserByAdmin(input: UserAccount): Promise<UserAccount[]> {
   const store = ensureStoreLoaded();
   const cleanId = String(input.id || `usr-${Date.now()}`).trim();
   const cleanEmail = String(input.email || "").trim().toLowerCase();
@@ -466,6 +659,16 @@ export function upsertUserByAdmin(input: UserAccount): UserAccount[] {
     store.users.unshift(updated);
   }
   persistStore(store);
+
+  const db = getServerFirestore();
+  if (db) {
+    try {
+      await setDoc(doc(db, "school_roster", updated.id), toFirestoreRosterPayload(updated));
+    } catch (err) {
+      console.error("Failed to sync school_roster to Firestore:", err);
+    }
+  }
+
   return store.users.map(sanitizeUser);
 }
 
@@ -476,8 +679,27 @@ export function deleteUserByAdmin(userId: string): UserAccount[] {
   return store.users.map(sanitizeUser);
 }
 
-export function listQuestionsForCaller(caller: StoredUser): ExamQuestion[] {
+export async function listQuestionsForCaller(caller: StoredUser): Promise<ExamQuestion[]> {
   const store = ensureStoreLoaded();
+  const db = getServerFirestore();
+  if (db) {
+    try {
+      const snap = await getDocs(collection(db, "soal_ujian"));
+      if (snap.empty) {
+        for (const q of store.questions) {
+          await setDoc(doc(db, "soal_ujian", q.id), toFirestoreQuestionPayload(q));
+        }
+      } else {
+        const cloudQuestions = snap.docs.map((d) => d.data() as ExamQuestion);
+        cloudQuestions.sort((a, b) => (b.dibuatPada || "").localeCompare(a.dibuatPada || ""));
+        store.questions = cloudQuestions;
+        persistStore(store);
+      }
+    } catch (err) {
+      console.error("Cloud questions read warning:", err);
+    }
+  }
+
   if (caller.role === "admin" || caller.role === "guru") {
     return store.questions;
   }
@@ -485,7 +707,7 @@ export function listQuestionsForCaller(caller: StoredUser): ExamQuestion[] {
   return active.length > 0 ? active : store.questions.slice(0, 1);
 }
 
-export function saveQuestionByStaff(question: ExamQuestion): ExamQuestion[] {
+export async function saveQuestionByStaff(question: ExamQuestion): Promise<ExamQuestion[]> {
   const store = ensureStoreLoaded();
   let next = [...store.questions];
   if (question.aktif) {
@@ -499,17 +721,39 @@ export function saveQuestionByStaff(question: ExamQuestion): ExamQuestion[] {
   }
   store.questions = next;
   persistStore(store);
+
+  const db = getServerFirestore();
+  if (db) {
+    try {
+      for (const q of store.questions) {
+        await setDoc(doc(db, "soal_ujian", q.id), toFirestoreQuestionPayload(q));
+      }
+    } catch (err) {
+      console.error("Cloud question save error:", err);
+    }
+  }
   return store.questions;
 }
 
-export function activateQuestionByStaff(questionId: string): ExamQuestion[] {
+export async function activateQuestionByStaff(questionId: string): Promise<ExamQuestion[]> {
   const store = ensureStoreLoaded();
   store.questions = store.questions.map((q) => ({ ...q, aktif: q.id === questionId }));
   persistStore(store);
+
+  const db = getServerFirestore();
+  if (db) {
+    try {
+      for (const q of store.questions) {
+        await setDoc(doc(db, "soal_ujian", q.id), toFirestoreQuestionPayload(q));
+      }
+    } catch (err) {
+      console.error("Cloud question activate error:", err);
+    }
+  }
   return store.questions;
 }
 
-export function deleteQuestionByStaff(questionId: string): ExamQuestion[] {
+export async function deleteQuestionByStaff(questionId: string): Promise<ExamQuestion[]> {
   const store = ensureStoreLoaded();
   const next = store.questions.filter((q) => q.id !== questionId);
   if (next.length > 0 && !next.some((q) => q.aktif)) {
@@ -517,11 +761,46 @@ export function deleteQuestionByStaff(questionId: string): ExamQuestion[] {
   }
   store.questions = next;
   persistStore(store);
+
+  const db = getServerFirestore();
+  if (db) {
+    try {
+      await deleteDoc(doc(db, "soal_ujian", questionId));
+      if (store.questions.length > 0) {
+        await setDoc(
+          doc(db, "soal_ujian", store.questions[0].id),
+          toFirestoreQuestionPayload(store.questions[0])
+        );
+      }
+    } catch (err) {
+      console.error("Cloud question delete error:", err);
+    }
+  }
   return store.questions;
 }
 
-export function listSubmissionsForCaller(caller: StoredUser): StudentSubmission[] {
+export async function listSubmissionsForCaller(caller: StoredUser): Promise<StudentSubmission[]> {
   const store = ensureStoreLoaded();
+  const db = getServerFirestore();
+
+  if (db) {
+    try {
+      const snap = await getDocs(collection(db, "hasil_ujian"));
+      const cloudMap = new Map<string, StudentSubmission>();
+      store.submissions.forEach((s) => cloudMap.set(s.id, s));
+      snap.docs.forEach((d) => {
+        const sub = d.data() as StudentSubmission;
+        cloudMap.set(sub.id, sub);
+      });
+      store.submissions = Array.from(cloudMap.values()).sort((a, b) =>
+        (b.waktuKirim || "").localeCompare(a.waktuKirim || "")
+      );
+      persistStore(store);
+    } catch (err) {
+      console.error("Cloud submissions list warning:", err);
+    }
+  }
+
   const sorted = [...store.submissions].sort((a, b) =>
     (b.waktuKirim || "").localeCompare(a.waktuKirim || "")
   );
@@ -533,20 +812,37 @@ export function listSubmissionsForCaller(caller: StoredUser): StudentSubmission[
   );
 }
 
-export function saveSubmissionForCaller(
+export async function saveSubmissionForCaller(
   caller: StoredUser,
   incoming: StudentSubmission
-): { submissions: StudentSubmission[] } | { error: string; status: number } {
+): Promise<{ submissions: StudentSubmission[] } | { error: string; status: number }> {
   const store = ensureStoreLoaded();
+  const db = getServerFirestore();
 
   if (caller.role === "siswa") {
     if (incoming.siswaId && incoming.siswaId !== caller.id) {
       return { error: "Anda hanya dapat mengirim hasil ujian milik Anda sendiri.", status: 403 };
     }
     const autoScore = Math.max(0, Math.min(100, Number(incoming.nilaiOtomatis) || 0));
+    const subId = `sub-${caller.id}-${incoming.questionId}`;
+
+    if (db) {
+      try {
+        const existingSnap = await getDoc(doc(db, "hasil_ujian", subId));
+        if (existingSnap.exists() && existingSnap.data()?.ditinjauOleh) {
+          return {
+            error: "Hasil ujian Anda sudah ditinjau dan dinilai oleh Guru.",
+            status: 409,
+          };
+        }
+      } catch (err) {
+        console.error("Cloud submission pre-check warning:", err);
+      }
+    }
+
     const sanitizedSub: StudentSubmission = {
       ...incoming,
-      id: `sub-${caller.id}-${incoming.questionId}`,
+      id: subId,
       siswaId: caller.id,
       siswaUid: caller.uid || caller.id,
       siswaNama: caller.nama,
@@ -560,6 +856,7 @@ export function saveSubmissionForCaller(
       waktuTinjau: undefined,
       waktuKirim: incoming.waktuKirim || new Date().toISOString(),
     };
+
     const idx = store.submissions.findIndex((s) => s.id === sanitizedSub.id);
     if (idx >= 0) {
       store.submissions[idx] = sanitizedSub;
@@ -567,30 +864,66 @@ export function saveSubmissionForCaller(
       store.submissions.unshift(sanitizedSub);
     }
     persistStore(store);
-    return { submissions: listSubmissionsForCaller(caller) };
+
+    if (db) {
+      try {
+        await setDoc(doc(db, "hasil_ujian", sanitizedSub.id), toFirestoreSubmissionPayload(sanitizedSub));
+      } catch (err) {
+        console.error("Cloud submission write error:", err);
+      }
+    }
+
+    return { submissions: await listSubmissionsForCaller(caller) };
   }
 
   // Guru / Admin review or submission update
   const idx = store.submissions.findIndex((s) => s.id === incoming.id);
   const clampedFinal = Math.max(0, Math.min(100, Number(incoming.nilaiAkhir) || 0));
+  const reviewTime = new Date().toISOString();
+  const reviewNote = typeof incoming.catatanGuru === "string" ? clampStr(incoming.catatanGuru, 1500) : "";
+
+  let updatedSubmission: StudentSubmission;
   if (idx >= 0) {
     const existing = store.submissions[idx];
-    store.submissions[idx] = {
+    updatedSubmission = {
       ...existing,
       nilaiAkhir: clampedFinal,
-      catatanGuru: typeof incoming.catatanGuru === "string" ? incoming.catatanGuru : existing.catatanGuru,
+      catatanGuru: reviewNote,
       ditinjauOleh: caller.nama,
-      waktuTinjau: new Date().toISOString(),
+      waktuTinjau: reviewTime,
     };
+    store.submissions[idx] = updatedSubmission;
   } else {
-    store.submissions.unshift({
+    updatedSubmission = {
       ...incoming,
       nilaiAkhir: clampedFinal,
+      catatanGuru: reviewNote,
       ditinjauOleh: caller.nama,
-      waktuTinjau: new Date().toISOString(),
-    });
+      waktuTinjau: reviewTime,
+    };
+    store.submissions.unshift(updatedSubmission);
   }
 
   persistStore(store);
-  return { submissions: listSubmissionsForCaller(caller) };
+
+  if (db) {
+    try {
+      const ref = doc(db, "hasil_ujian", updatedSubmission.id);
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          nilaiAkhir: updatedSubmission.nilaiAkhir,
+          catatanGuru: updatedSubmission.catatanGuru || "",
+          ditinjauOleh: clampStr(updatedSubmission.ditinjauOleh, 120),
+          waktuTinjau: clampStr(updatedSubmission.waktuTinjau, 40),
+        });
+      } else {
+        await setDoc(ref, toFirestoreSubmissionPayload(updatedSubmission));
+      }
+    } catch (err) {
+      console.error("Cloud submission review update error:", err);
+    }
+  }
+
+  return { submissions: await listSubmissionsForCaller(caller) };
 }

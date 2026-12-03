@@ -90,6 +90,21 @@
         "waktuTinjau": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "questionId", "judulKasus", "siswaId", "siswaUid", "siswaNama", "nilaiOtomatis", "nilaiAkhir", "waktuKirim"]
+    },
+    "SchoolRosterRecord": {
+      "title": "SchoolRosterRecord",
+      "description": "Non-PII school roster record (no email or password) for cross-device student/staff roster sync",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "guru", "siswa"] },
+        "kelas": { "type": "string", "maxLength": 40 },
+        "nisNip": { "type": "string", "maxLength": 60 },
+        "aktif": { "type": "boolean" },
+        "dibuatPada": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nama", "role", "aktif", "dibuatPada"]
     }
   },
   "firestore": {
@@ -104,6 +119,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "User profiles and class roster accounts"
+    },
+    "/school_roster/{userId}": {
+      "schema": { "$ref": "#/entities/SchoolRosterRecord" },
+      "description": "Non-PII school roster metadata synchronized across devices"
     },
     "/soal_ujian/{questionId}": {
       "schema": { "$ref": "#/entities/ExamQuestion" },

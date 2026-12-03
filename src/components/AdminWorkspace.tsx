@@ -24,6 +24,7 @@ interface AdminWorkspaceProps {
   onDeleteQuestion: (id: string) => Promise<void>;
   onUpdateSubmission: (s: StudentSubmission) => Promise<void>;
   onRefreshSubmissions?: () => Promise<void>;
+  lastSyncTime?: string | null;
   onFirebaseChanged: () => Promise<void>;
   onDownloadSingleFile: () => void;
 }
@@ -45,6 +46,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   onDeleteQuestion,
   onUpdateSubmission,
   onRefreshSubmissions,
+  lastSyncTime,
   onFirebaseChanged,
   onDownloadSingleFile,
 }) => {
@@ -472,6 +474,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           submissions={submissions}
           onUpdateSubmission={onUpdateSubmission}
           onRefreshSubmissions={onRefreshSubmissions}
+          lastSyncTime={lastSyncTime}
         />
       )}
     </div>

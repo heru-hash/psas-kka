@@ -75,15 +75,16 @@ async function startServer() {
   });
 
   // Public student roster names/NIS only (no emails, no passwords, no staff accounts) for login dropdown
-  app.get("/api/public-roster", (_req, res) => {
-    res.json({ roster: getPublicRoster() });
+  app.get("/api/public-roster", async (_req, res) => {
+    const roster = await getPublicRoster();
+    res.json({ roster });
   });
 
   // Auth: User & Password login
-  app.post("/api/auth/login", (req, res) => {
+  app.post("/api/auth/login", async (req, res) => {
     const identifier = typeof req.body?.identifier === "string" ? req.body.identifier : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
-    const result = authenticateCredentials(identifier, password);
+    const result = await authenticateCredentials(identifier, password);
     if ("error" in result) {
       return res.status(result.status).json({ error: "AUTH_FAILED", message: result.error });
     }
@@ -104,13 +105,14 @@ async function startServer() {
   });
 
   // Users CRUD (protected)
-  app.get("/api/users", (req, res) => {
+  app.get("/api/users", async (req, res) => {
     const caller = requireAuth(req, res);
     if (!caller) return;
-    res.json({ users: listUsersForCaller(caller) });
+    const users = await listUsersForCaller(caller);
+    res.json({ users });
   });
 
-  app.post("/api/users", (req, res) => {
+  app.post("/api/users", async (req, res) => {
     const caller = requireRoles(req, res, ["admin"]);
     if (!caller) return;
     const body = req.body?.user as UserAccount | undefined;
@@ -123,7 +125,7 @@ async function startServer() {
         message: "Admin tidak dapat menonaktifkan atau menurunkan peran akunnya sendiri.",
       });
     }
-    const users = upsertUserByAdmin(body);
+    const users = await upsertUserByAdmin(body);
     return res.json({ users });
   });
 
@@ -139,20 +141,21 @@ async function startServer() {
   });
 
   // Questions CRUD (protected)
-  app.get("/api/questions", (req, res) => {
+  app.get("/api/questions", async (req, res) => {
     const caller = requireAuth(req, res);
     if (!caller) return;
-    res.json({ questions: listQuestionsForCaller(caller) });
+    const questions = await listQuestionsForCaller(caller);
+    res.json({ questions });
   });
 
-  app.post("/api/questions", (req, res) => {
+  app.post("/api/questions", async (req, res) => {
     const caller = requireRoles(req, res, ["guru", "admin"]);
     if (!caller) return;
     const question = req.body?.question as ExamQuestion | undefined;
     if (!question || typeof question.id !== "string" || typeof question.judulKasus !== "string") {
       return res.status(400).json({ error: "INVALID_QUESTION", message: "Format soal tidak valid." });
     }
-    const questions = saveQuestionByStaff({
+    const questions = await saveQuestionByStaff({
       ...question,
       dibuatOleh: question.dibuatOleh || caller.nama,
       guruEmail: question.guruEmail || caller.email,
@@ -160,37 +163,38 @@ async function startServer() {
     return res.json({ questions });
   });
 
-  app.post("/api/questions/:id/activate", (req, res) => {
+  app.post("/api/questions/:id/activate", async (req, res) => {
     const caller = requireRoles(req, res, ["guru", "admin"]);
     if (!caller) return;
     const questionId = String(req.params.id || "").trim();
-    const questions = activateQuestionByStaff(questionId);
+    const questions = await activateQuestionByStaff(questionId);
     return res.json({ questions });
   });
 
-  app.delete("/api/questions/:id", (req, res) => {
+  app.delete("/api/questions/:id", async (req, res) => {
     const caller = requireRoles(req, res, ["guru", "admin"]);
     if (!caller) return;
     const questionId = String(req.params.id || "").trim();
-    const questions = deleteQuestionByStaff(questionId);
+    const questions = await deleteQuestionByStaff(questionId);
     return res.json({ questions });
   });
 
   // Submissions CRUD (cross-device shared recap!)
-  app.get("/api/submissions", (req, res) => {
+  app.get("/api/submissions", async (req, res) => {
     const caller = requireAuth(req, res);
     if (!caller) return;
-    res.json({ submissions: listSubmissionsForCaller(caller) });
+    const submissions = await listSubmissionsForCaller(caller);
+    res.json({ submissions });
   });
 
-  app.post("/api/submissions", (req, res) => {
+  app.post("/api/submissions", async (req, res) => {
     const caller = requireAuth(req, res);
     if (!caller) return;
     const submission = req.body?.submission as StudentSubmission | undefined;
     if (!submission || typeof submission.questionId !== "string") {
       return res.status(400).json({ error: "INVALID_SUBMISSION", message: "Data hasil ujian tidak valid." });
     }
-    const result = saveSubmissionForCaller(caller, submission);
+    const result = await saveSubmissionForCaller(caller, submission);
     if ("error" in result) {
       return res.status(result.status).json({ error: "SUBMISSION_DENIED", message: result.error });
     }

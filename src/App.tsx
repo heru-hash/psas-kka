@@ -26,6 +26,7 @@ import {
   saveQuestion,
   saveSubmission,
   subscribeAuthReady,
+  subscribeRealtimeExamUpdates,
   upsertUser,
 } from "./services/firebaseService";
 import { ExamQuestion, StudentSubmission, UserAccount, UserRole } from "./types";
@@ -57,6 +58,7 @@ export default function App() {
   const [teacherTab, setTeacherTab] = useState<TeacherTab>("ai_soal");
   const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [showFirebaseModal, setShowFirebaseModal] = useState(false);
+  const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
 
   const handleSessionExpiredIfNeeded = useCallback((err: unknown) => {
     if (err instanceof Error && err.message.includes("Sesi login")) {
@@ -87,6 +89,7 @@ export default function App() {
         setQuestions(qList);
         setSubmissions(sList);
         setStorageStatus(getFirebaseRuntimeStatus());
+        setLastSyncTime(new Date().toLocaleTimeString("id-ID"));
       } catch (err) {
         handleSessionExpiredIfNeeded(err);
       }
@@ -104,6 +107,7 @@ export default function App() {
       setSubmissions(sList);
       setQuestions(qList);
       setStorageStatus(getFirebaseRuntimeStatus());
+      setLastSyncTime(new Date().toLocaleTimeString("id-ID"));
     } catch (err) {
       handleSessionExpiredIfNeeded(err);
     }
@@ -164,15 +168,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Periodic background sync for Guru & Admin so cross-device student submissions appear automatically
+  // Real-time Firestore listener + periodic background sync across all devices
   useEffect(() => {
-    if (!currentUser || (currentUser.role !== "guru" && currentUser.role !== "admin")) {
-      return;
-    }
+    if (!currentUser) return;
+    const unsubRealtime = subscribeRealtimeExamUpdates(currentUser, () => {
+      refreshSubmissionsOnly();
+    });
+    const intervalMs = currentUser.role === "siswa" ? 15000 : 8000;
     const timer = window.setInterval(() => {
       refreshSubmissionsOnly();
-    }, 10000);
-    return () => window.clearInterval(timer);
+    }, intervalMs);
+    return () => {
+      unsubRealtime();
+      window.clearInterval(timer);
+    };
   }, [currentUser, refreshSubmissionsOnly]);
 
   const handleLoginCredentials = async (identifier: string, password: string) => {
@@ -373,7 +382,9 @@ export default function App() {
             onSubmitExam={async (sub) => {
               const next = await saveSubmission(sub);
               setSubmissions(next);
+              setLastSyncTime(new Date().toLocaleTimeString("id-ID"));
             }}
+            onRefreshNilai={refreshSubmissionsOnly}
             onDownloadSingleFile={handleDownloadSingleFile}
           />
         )}
@@ -403,8 +414,10 @@ export default function App() {
             onUpdateSubmission={async (s) => {
               const next = await saveSubmission(s);
               setSubmissions(next);
+              setLastSyncTime(new Date().toLocaleTimeString("id-ID"));
             }}
             onRefreshSubmissions={refreshSubmissionsOnly}
+            lastSyncTime={lastSyncTime}
             onFirebaseChanged={() => loadAllData(currentUser)}
             onDownloadSingleFile={handleDownloadSingleFile}
           />
@@ -444,8 +457,10 @@ export default function App() {
             onUpdateSubmission={async (s) => {
               const next = await saveSubmission(s);
               setSubmissions(next);
+              setLastSyncTime(new Date().toLocaleTimeString("id-ID"));
             }}
             onRefreshSubmissions={refreshSubmissionsOnly}
+            lastSyncTime={lastSyncTime}
             onFirebaseChanged={() => loadAllData(currentUser)}
             onDownloadSingleFile={handleDownloadSingleFile}
           />

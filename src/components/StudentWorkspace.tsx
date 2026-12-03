@@ -9,6 +9,7 @@ import {
   GitBranch,
   HelpCircle,
   Printer,
+  RefreshCw,
   Send,
   ShieldAlert,
   User as UserIcon,
@@ -38,6 +39,7 @@ interface StudentWorkspaceProps {
   activeQuestion: ExamQuestion | null;
   mySubmissions: StudentSubmission[];
   onSubmitExam: (submission: StudentSubmission) => Promise<void>;
+  onRefreshNilai?: () => Promise<void>;
   onDownloadSingleFile: () => void;
 }
 
@@ -57,6 +59,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
   activeQuestion,
   mySubmissions,
   onSubmitExam,
+  onRefreshNilai,
   onDownloadSingleFile,
 }) => {
   const draftKey = `kka_aphpi_draft_v2_${user.id}_${activeQuestion?.id || "none"}`;
@@ -510,14 +513,26 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
                     {latestSubmission.ditinjauOleh &&
                       ` · Disesuaikan oleh ${latestSubmission.ditinjauOleh}`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="min-h-[42px] px-4 py-2 bg-[#0F2337] hover:bg-slate-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2"
-                  >
-                    <Printer className="w-4 h-4" />
-                    Cetak / Simpan PDF (A4)
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRefreshNilai && (
+                      <button
+                        type="button"
+                        onClick={onRefreshNilai}
+                        className="min-h-[42px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 text-[#0369A1] border border-sky-200 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        Segarkan Nilai
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="min-h-[42px] px-4 py-2 bg-[#0F2337] hover:bg-slate-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2"
+                    >
+                      <Printer className="w-4 h-4" />
+                      Cetak / Simpan PDF (A4)
+                    </button>
+                  </div>
                 </div>
               </div>
 

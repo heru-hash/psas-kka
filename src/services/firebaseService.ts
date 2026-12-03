@@ -18,6 +18,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  onSnapshot,
   query,
   where,
   Firestore,
@@ -810,14 +811,8 @@ export async function fetchSubmissions(sessionUser?: UserAccount | null): Promis
   const authUser = firebaseAuthInstance!.currentUser!;
   try {
     let snap;
-    if ((authUser.email || "").toLowerCase() === ADMIN_EMAIL) {
+    if ((authUser.email || "").toLowerCase() === ADMIN_EMAIL || sessionUser?.role === "guru") {
       snap = await getDocs(collection(firebaseDbInstance, "hasil_ujian"));
-    } else if (sessionUser?.role === "guru") {
-      const qGuru = query(
-        collection(firebaseDbInstance, "hasil_ujian"),
-        where("guruEmail", "==", authUser.email || "")
-      );
-      snap = await getDocs(qGuru);
     } else {
       const qSiswa = query(
         collection(firebaseDbInstance, "hasil_ujian"),
@@ -838,6 +833,59 @@ export async function fetchSubmissions(sessionUser?: UserAccount | null): Promis
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, "hasil_ujian");
   }
+}
+
+export function subscribeRealtimeExamUpdates(
+  sessionUser: UserAccount,
+  onRemoteUpdate: () => void
+): () => void {
+  if (!firebaseDbInstance || !isFirebaseConfigured()) {
+    return () => {};
+  }
+
+  let firstQuestionSnap = true;
+  let firstSubSnap = true;
+
+  const unsubQuestions = onSnapshot(
+    collection(firebaseDbInstance, "soal_ujian"),
+    () => {
+      if (firstQuestionSnap) {
+        firstQuestionSnap = false;
+        return;
+      }
+      onRemoteUpdate();
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, "soal_ujian");
+    }
+  );
+
+  const subTarget =
+    sessionUser.role === "admin" || sessionUser.role === "guru"
+      ? collection(firebaseDbInstance, "hasil_ujian")
+      : query(
+          collection(firebaseDbInstance, "hasil_ujian"),
+          where("siswaId", "==", sessionUser.id)
+        );
+
+  const unsubSubmissions = onSnapshot(
+    subTarget,
+    () => {
+      if (firstSubSnap) {
+        firstSubSnap = false;
+        return;
+      }
+      onRemoteUpdate();
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, "hasil_ujian");
+    }
+  );
+
+  return () => {
+    unsubQuestions();
+    unsubSubmissions();
+  };
 }
 
 export async function saveSubmission(submission: StudentSubmission): Promise<StudentSubmission[]> {
@@ -864,7 +912,9 @@ export async function saveSubmission(submission: StudentSubmission): Promise<Stu
   }
   writeLocalList(STORAGE_KEYS.SUBMISSIONS, next);
 
-  if (canUseCloudFirestore() && firebaseDbInstance) {
+  const cfg = getStoredFirebaseConfig();
+  const isCustomProject = cfg.projectId && cfg.projectId !== defaultAppletConfig.projectId;
+  if (canUseCloudFirestore() && firebaseDbInstance && (!serverAuthToken || isCustomProject)) {
     try {
       const docRef = doc(firebaseDbInstance, "hasil_ujian", enriched.id);
       if (enriched.ditinjauOleh) {
@@ -898,7 +948,6 @@ export async function saveSubmission(submission: StudentSubmission): Promise<Stu
         interpretasi: enriched.interpretasi,
         waktuKirim: enriched.waktuKirim,
       };
-      if (enriched.siswaEmail) payload.siswaEmail = enriched.siswaEmail;
       if (enriched.catatanGuru) payload.catatanGuru = enriched.catatanGuru;
       if (enriched.ditinjauOleh) payload.ditinjauOleh = enriched.ditinjauOleh;
       if (enriched.waktuTinjau) payload.waktuTinjau = enriched.waktuTinjau;

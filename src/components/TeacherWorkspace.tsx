@@ -21,6 +21,7 @@ interface TeacherWorkspaceProps {
   onDeleteQuestion: (id: string) => Promise<void>;
   onUpdateSubmission: (s: StudentSubmission) => Promise<void>;
   onRefreshSubmissions?: () => Promise<void>;
+  lastSyncTime?: string | null;
   onFirebaseChanged: () => Promise<void>;
   onDownloadSingleFile: () => void;
 }
@@ -39,6 +40,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   onDeleteQuestion,
   onUpdateSubmission,
   onRefreshSubmissions,
+  lastSyncTime,
   onFirebaseChanged,
   onDownloadSingleFile,
 }) => {
@@ -118,6 +120,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
           submissions={submissions}
           onUpdateSubmission={onUpdateSubmission}
           onRefreshSubmissions={onRefreshSubmissions}
+          lastSyncTime={lastSyncTime}
         />
       )}
 

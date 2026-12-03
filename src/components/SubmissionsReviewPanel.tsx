@@ -10,6 +10,7 @@ interface SubmissionsReviewPanelProps {
   submissions: StudentSubmission[];
   onUpdateSubmission: (updated: StudentSubmission) => Promise<void>;
   onRefreshSubmissions?: () => Promise<void>;
+  lastSyncTime?: string | null;
 }
 
 export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
@@ -18,6 +19,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
   submissions,
   onUpdateSubmission,
   onRefreshSubmissions,
+  lastSyncTime,
 }) => {
   const [classFilter, setClassFilter] = useState<"ALL" | "X APHPi 1" | "X APHPi 2">("ALL");
   const [search, setSearch] = useState("");
@@ -26,6 +28,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
   const [teacherNote, setTeacherNote] = useState<string>("");
   const [savingReview, setSavingReview] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [reviewSavedNotice, setReviewSavedNotice] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -58,12 +61,14 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
     setSelectedId(sub.id);
     setOverrideScore(String(sub.nilaiAkhir));
     setTeacherNote(sub.catatanGuru || sub.interpretasi.saranPembinaanGuru);
+    setReviewSavedNotice(null);
   };
 
   const handleSaveReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
     setSavingReview(true);
+    setReviewSavedNotice(null);
     try {
       const numScore = Math.max(0, Math.min(100, Number(overrideScore) || 0));
       const updated: StudentSubmission = {
@@ -74,6 +79,9 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
         waktuTinjau: new Date().toISOString(),
       };
       await onUpdateSubmission(updated);
+      setReviewSavedNotice(
+        `Nilai akhir (${numScore}) dan catatan untuk ${selected.siswaNama} berhasil disimpan ke Cloud.`
+      );
     } finally {
       setSavingReview(false);
     }
@@ -190,6 +198,11 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {lastSyncTime && (
+              <span className="text-[11px] text-emerald-700 font-medium px-2">
+                Sinkron Cloud: {lastSyncTime}
+              </span>
+            )}
             {onRefreshSubmissions && (
               <button
                 type="button"
@@ -242,7 +255,7 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
 
         {filtered.length === 0 ? (
           <p className="text-sm text-slate-500 py-6 text-center">
-            Belum ada hasil ujian siswa yang masuk untuk filter ini.
+            Belum ada hasil ujian siswa yang masuk untuk filter ini. Jawaban siswa dari perangkat lain akan otomatis masuk ke rekap ini.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -531,6 +544,12 @@ export const SubmissionsReviewPanel: React.FC<SubmissionsReviewPanelProps> = ({
                 />
               </div>
             </div>
+
+            {reviewSavedNotice && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+                {reviewSavedNotice}
+              </div>
+            )}
 
             <button
               type="submit"
